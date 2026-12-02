@@ -1,10 +1,20 @@
-// KILN-9: HELIOS BREAKER — the simulation. Pure logic: no DOM, no wall
-// clock, no Math.random. Every random draw comes from the world's seeded
-// PRNG, so the same seed + the same inputs always produce the same run.
-// The renderer and the browser shell only read this state and draw it.
+// KILN-9: HELIOS BREAKER — CORONA OVERDRIVE (v2) — the simulation.
+// Pure logic: no DOM, no wall clock, no Math.random. Every random draw
+// comes from the world's seeded PRNG, so the same seed + the same inputs
+// always produce the same run. The renderer and the browser shell only
+// read this state and draw it.
+//
+// v2 adds: Sectors 11-14 (Inner Crucible hazards via crucible.js), four
+// new enemies (lancer / aegis / sawdrone / sower), the three-phase
+// HELIOS-PRIME final boss, the 15-node Forge Matrix upgrade tree, and
+// the visible Heat Multiplier ladder with graze + streak callouts.
 
-import { DECK, ENEMIES, MULT, PLAYER_BASE, RANKS, SECTORS, STEP, UPGRADES } from './config.js';
+import {
+  DECK, ELITE_TYPES, ENEMIES, FORGE_NODES, MULT, PLAYER_BASE, RANKS,
+  SECTORS, STEP, STREAKS, UPGRADES,
+} from './config.js';
 import { chance, clamp, createRandom, dist2, distToSegment, int, pick, pointInTriangle, range } from './random.js';
+import { VENT_BLAST, VENT_CYCLE, VENT_TELEGRAPH, blocksIngot, detonateMine, dropMine, hitIngot, initCrucible, updateCrucible } from './crucible.js';
 
 export const EVENT = {
   SHOOT: 'shoot', HIT: 'hit', KILL: 'kill', PARRY: 'parry', DASH: 'dash',
@@ -21,9 +31,16 @@ export function derivedStats(world) {
     speed: PLAYER_BASE.speed * (1 + 0.12 * t('thrusters')),
     fireInterval: PLAYER_BASE.fireInterval / (world.player.rapidT > 0 ? 1.6 : 1),
     streams: PLAYER_BASE.streams + t('twinbore'),
-    bulletDamage: PLAYER_BASE.bulletDamage,
+    bulletSpeed: PLAYER_BASE.bulletSpeed,
+    bulletDamage: PLAYER_BASE.bulletDamage * (1 + 0.25 * t('heavybore')),
+    bulletRadius: PLAYER_BASE.bulletRadius + 2 * t('heavybore'),
     maxArmor: PLAYER_BASE.maxArmor + t('plating'),
-    dashCooldown: Math.max(0.6, PLAYER_BASE.dashCooldown - 0.25 * t('thrusters')),
+    dashCooldown: Math.max(0.6, PLAYER_BASE.dashCooldown - 0.25 * t('thrusters') - 0.2 * t('phasedash')),
+    dashInvulnBonus: 0.15 * t('phasedash'),
+    dashNova: t('dashnova'),
+    overheat: t('overheat'),
+    coronaRing: t('coronaring') >= 1,
+    railbarrage: t('railbarrage') >= 1,
     tetherMax: PLAYER_BASE.tetherMax + t('capacitor'),
     tetherLife: PLAYER_BASE.tetherLife + 1.2 * t('capacitor'),
     parryRadius: 68 + 28 * t('shears'),
@@ -31,12 +48,46 @@ export function derivedStats(world) {
     primerRadius: [0, 110, 145, 180][t('primer')],
     heatGain: 1 + 0.25 * t('turbine'),
     meltdownRadius: 260 + 60 * t('turbine'),
-    ricochet: t('rifling'),
+    pierce: t('piercing'),
+    ricochet: t('ricochet'),
     magnetRadius: PLAYER_BASE.magnetRadius + 80 * t('magnet'),
     shardValue: 1 + 0.15 * t('magnet'),
     turrets: t('turret'),
     splitReflect: t('shears') >= 1,
+    decaySeconds: MULT.decaySeconds + 2.0 * t('stabilizer'),
+    refinery: t('refinery'),
+    siphon: t('siphon') >= 1,
   };
+}
+
+/** Next rung of the Heat Multiplier ladder (x1 -> x2 -> x3 -> x4 -> x6 -> x8). */
+export function nextTierMult(m) {
+  for (const v of MULT.tiers) if (v > m) return v;
+  return MULT.tiers[MULT.tiers.length - 1];
+}
+
+/** Previous rung of the ladder (decay / damage step-down). */
+export function prevTierMult(m) {
+  let prev = MULT.tiers[0];
+  for (const v of MULT.tiers) {
+    if (v < m) prev = v;
+    else break;
+  }
+  return prev;
+}
+
+/** Halve the multiplier on hull damage: largest rung at or below m / 2. */
+export function halveTierMult(m) {
+  const target = m / 2;
+  let out = 1;
+  for (const v of MULT.tiers) if (v <= target) out = v;
+  return out;
+}
+
+export function streakLabel(combo) {
+  let label = null;
+  for (const s of STREAKS) if (combo >= s.at) label = s.label;
+  return label;
 }
 
 export function createWorld(seed) {
@@ -52,16 +103,19 @@ export function createWorld(seed) {
     heat: 0,
     mult: 1,
     multTimer: 0,
+    decayT: 0,
     combo: 0,
     peakCombo: 0,
     kills: 0,
     parries: 0,
+    grazes: 0,
     overcookedKills: 0,
     triangles: 0,
     meltdowns: 0,
     ventsBroken: 0,
     shotsFired: 0,
     shotsHit: 0,
+    shotCount: 0,
     sector: 1,
     sectorKills: 0,
     sectorDamageTaken: 0,
@@ -88,6 +142,16 @@ export function createWorld(seed) {
     runTime: 0,
     grade: 'D',
     attract: true,
+    // v2: Inner Crucible hazards (owned by crucible.js).
+    ingots: [],
+    coils: [],
+    vents: [],
+    mines: [],
+    lasers: [],
+    shutters: { left: 0, right: 0, target: 0 },
+    coilT: 0,
+    ventHitCd: 0,
+    haloR: 0,
   };
   world.player = freshPlayer(world);
   world.stats = derivedStats(world);
@@ -113,7 +177,7 @@ export function rankFor(score) {
 }
 
 function buildSpawnQueue(world, sector) {
-  const def = SECTORS[Math.min(sector, 10) - 1];
+  const def = SECTORS[Math.min(sector, SECTORS.length) - 1];
   const q = [];
   for (const s of def.spawn) for (let i = 0; i < s.count; i += 1) q.push(s.type);
   // Seeded shuffle so the same seed spawns the same order.
@@ -149,8 +213,9 @@ export function startSector(world, n) {
   world.player.y = 480;
   world.player.vx = 0;
   world.player.vy = 0;
+  initCrucible(world, n);
   buildSpawnQueue(world, n);
-  const def = SECTORS[Math.min(n, 10) - 1];
+  const def = SECTORS[Math.min(n, SECTORS.length) - 1];
   if (def.boss) world.events.push(EVENT.BOSS);
 }
 
@@ -166,7 +231,9 @@ function edgeSpawn(world) {
 export function spawnEnemy(world, type, at) {
   const def = ENEMIES[type];
   const scale = world.sector > 10 ? 1 + 0.18 * (world.sector - 10) : 1;
-  const pos = at || edgeSpawn(world);
+  const pos = at || (type === 'helios'
+    ? { x: 640, y: DECK.y + 150 }
+    : edgeSpawn(world));
   const e = {
     id: nextId += 1,
     type,
@@ -193,6 +260,23 @@ export function spawnEnemy(world, type, at) {
     vents: null,
     ventBroken: 0,
     hitCd: 0,
+    // v2 fields.
+    pairId: null,
+    center: null,
+    anchorX: 0, anchorY: 0,
+    phase: 1,
+    phaseT: 0,
+    turrets: null,
+    exposedT: 0,
+    laserAngle: 0,
+    laserCycle: 0,
+    spiralA: 0,
+    spiralT: 0,
+    pullT: 0,
+    railT: 0,
+    sawT: 0,
+    turretAlt: 0,
+    mineT: 0,
   };
   if (type === 'warden') {
     e.vents = [];
@@ -201,6 +285,52 @@ export function spawnEnemy(world, type, at) {
     }
     world.boss = e;
   }
+  if (type === 'helios') {
+    e.turrets = [
+      { angle: -0.55, hp: def.turretHp, maxHp: def.turretHp, broken: false },
+      { angle: 0.55, hp: def.turretHp, maxHp: def.turretHp, broken: false },
+    ];
+    e.sawT = 6;
+    e.pullT = 5;
+    e.railT = 3.5;
+    world.boss = e;
+  }
+  if (type === 'lancer') {
+    // Anchor on a perimeter point, then aim from there.
+    const side = int(world.rng, 0, 3);
+    if (side === 0) { e.anchorX = range(world.rng, DECK.x + 60, DECK.x + DECK.width - 60); e.anchorY = DECK.y + 60; }
+    else if (side === 1) { e.anchorX = range(world.rng, DECK.x + 60, DECK.x + DECK.width - 60); e.anchorY = DECK.y + DECK.height - 60; }
+    else if (side === 2) { e.anchorX = DECK.x + 60; e.anchorY = range(world.rng, DECK.y + 60, DECK.y + DECK.height - 60); }
+    else { e.anchorX = DECK.x + DECK.width - 60; e.anchorY = range(world.rng, DECK.y + 60, DECK.y + DECK.height - 60); }
+    e.state = 'move';
+  }
+  if (type === 'aegis') {
+    // Escort: two light mites trail behind the barge.
+    for (let i = 0; i < 2; i += 1) {
+      spawnEnemy(world, 'mite', { x: pos.x - 40 - i * 30, y: pos.y + 40 + i * 20 });
+    }
+  }
+  if (type === 'sawdrone') {
+    // Link to an unpaired saw-drone so the pair shares one orbit center.
+    const partner = world.enemies.find((o) => o.type === 'sawdrone' && o.pairId === null && o.id !== e.id);
+    if (partner) {
+      e.pairId = partner.id;
+      partner.pairId = e.id;
+      e.center = partner.center;
+      e.angle = partner.angle + Math.PI;
+    } else {
+      e.center = {
+        x: pos.x, y: pos.y,
+        vx: (chance(world.rng, 0.5) ? 1 : -1) * 120,
+        vy: (chance(world.rng, 0.5) ? 1 : -1) * 90,
+      };
+    }
+  }
+  if (type === 'sower') {
+    e.vx = chance(world.rng, 0.5) ? e.speed : -e.speed;
+    e.y = DECK.y + 120;
+    e.wobble = range(world.rng, 0, Math.PI * 2); // seeded bob phase (never e.id)
+  }
   world.enemies.push(e);
   return e;
 }
@@ -208,8 +338,11 @@ export function spawnEnemy(world, type, at) {
 function addScore(world, base, multGain) {
   const gained = Math.round(base * world.mult);
   world.score += gained;
-  world.mult = Math.min(MULT.max, world.mult + multGain);
-  world.multTimer = MULT.decaySeconds;
+  if (multGain > 0) {
+    world.mult = nextTierMult(world.mult);
+    world.multTimer = world.stats.decaySeconds;
+    world.decayT = 0;
+  }
   world.combo += 1;
   world.peakCombo = Math.max(world.peakCombo, world.combo);
   return gained;
@@ -258,6 +391,9 @@ function damageEnemy(world, e, dmg, opts = {}) {
   let final = dmg;
   if (e.overcooked) final *= 1.5;
   if (e.type === 'warden' && e.ventBroken > 0) final *= 1 + 0.25 * e.ventBroken;
+  if (e.type === 'helios' && e.exposedT > 0) final *= 1.5;
+  if (e.type === 'lancer' && e.state === 'reload') final *= 1.5;
+  if (e.type === 'aegis' && opts.fromRear) final *= e.def.rearMult;
   e.hp -= final;
   e.flash = 0.09;
   world.events.push(EVENT.HIT);
@@ -276,10 +412,26 @@ function killEnemy(world, e, cause) {
   if (overcooked) world.overcookedKills += 1;
   world.heat = Math.min(100, world.heat + 4 * world.stats.heatGain);
   floater(world, e.x, e.y - 20, `+${gained.toLocaleString('en-US')}`, overcooked ? '#FF9E1B' : '#F2F5FA');
-  burst(world, e.x, e.y, def.color, e.type === 'warden' ? 40 : 12, 260);
+  // Visible streak callouts at 5 / 10 / 20 / 35 consecutive kills.
+  for (const s of STREAKS) {
+    if (world.combo === s.at) {
+      floater(world, e.x, e.y - 44, `${s.at}x ${s.label}!`, '#FFD84D');
+    }
+  }
+  burst(world, e.x, e.y, def.color, e.type === 'warden' || e.type === 'helios' ? 40 : 12, 260);
   world.scorch.push({ x: e.x, y: e.y, r: e.radius + 14, life: 8, maxLife: 8 });
   if (world.scorch.length > 24) world.scorch.shift();
-  const shardCount = Math.round(def.shards * (overcooked ? 2 : 1) * world.stats.shardValue);
+  let shardCount = Math.round(def.shards * (overcooked ? 2 : 1) * world.stats.shardValue);
+  if (world.stats.refinery > 0 && ELITE_TYPES.has(e.type)) {
+    shardCount = Math.round(shardCount * (1 + 0.3 * world.stats.refinery));
+  }
+  if (world.stats.siphon && world.mult >= 6) {
+    shardCount *= 2;
+    if (world.armor < world.stats.maxArmor && chance(world.rng, 0.25)) {
+      world.armor += 1;
+      floater(world, e.x, e.y - 62, '+1 HULL SIPHON', '#2EE59D');
+    }
+  }
   dropShards(world, e.x, e.y, shardCount);
   maybeDropPickup(world, e.x, e.y);
   if (world.stats.primerDmg > 0 && overcooked) {
@@ -291,17 +443,54 @@ function killEnemy(world, e, cause) {
       }
     }
   }
+  // Overheat Vent: a kill vents a burst shockwave (no self-recursion).
+  if (world.stats.overheat > 0 && cause !== 'overheat') {
+    const aoeDmg = 40 * world.stats.overheat;
+    for (const other of [...world.enemies]) {
+      if (other !== e && other.hp > 0 && dist2(other.x, other.y, e.x, e.y) < 120 * 120) {
+        damageEnemy(world, other, aoeDmg, { cause: 'overheat' });
+      }
+    }
+  }
   if (e.type === 'weaver') {
     for (const other of world.enemies) {
       if (other !== e && dist2(other.x, other.y, e.x, e.y) < 180 * 180) other.stunT = 1.5;
     }
     floater(world, e.x, e.y - 40, 'EMP PULSE!', '#FFD84D');
   }
+  if (e.type === 'sawdrone') {
+    // Snapped tether: chain-explosion damages nearby targets.
+    for (const other of [...world.enemies]) {
+      if (other !== e && other.hp > 0 && dist2(other.x, other.y, e.x, e.y) < def.chainRadius * def.chainRadius) {
+        damageEnemy(world, other, def.chainDamage, { cause: 'sawchain' });
+      }
+    }
+    floater(world, e.x, e.y - 40, 'TETHER SNAP!', '#F5A623');
+    const partner = world.enemies.find((o) => o.id === e.pairId);
+    if (partner) partner.pairId = null;
+  }
   if (e.type === 'warden') {
     world.boss = null;
     world.drops.push({ kind: 'coolant', x: e.x - 30, y: e.y, vx: 0, vy: 0, life: 15 });
     world.drops.push({ kind: 'thermite', x: e.x + 30, y: e.y, vx: 0, vy: 0, life: 15 });
     floater(world, e.x, e.y - 70, 'FORGE-WARDEN DOWN!', '#FFD84D');
+  }
+  if (e.type === 'helios') {
+    world.boss = null;
+    world.shutters.target = 0;
+    world.lasers = [];
+    // Every live enemy bullet becomes a golden score spark.
+    const converted = world.ebullets.length;
+    world.ebullets = [];
+    if (converted > 0) {
+      const bonus = addScore(world, 100 * converted, 0);
+      floater(world, e.x, e.y - 90, `BULLET SPARKS +${bonus.toLocaleString('en-US')}`, '#FFD84D');
+    }
+    burst(world, e.x, e.y, '#FFF1C9', 40, 420);
+    burst(world, e.x, e.y, '#F5A623', 30, 320);
+    world.drops.push({ kind: 'coolant', x: e.x - 40, y: e.y, vx: 0, vy: 0, life: 15 });
+    world.drops.push({ kind: 'thermite', x: e.x + 40, y: e.y, vx: 0, vy: 0, life: 15 });
+    floater(world, e.x, e.y - 70, 'HELIOS-PRIME DOWN!', '#FFD84D');
   }
   world.events.push(EVENT.KILL);
 }
@@ -313,8 +502,9 @@ function hurtPlayer(world, dmg) {
   world.sectorDamageTaken += dmg;
   p.invuln = 1.5;
   world.combo = 0;
-  world.mult = world.mult >= 2 ? world.mult / 2 : 1;
+  world.mult = halveTierMult(world.mult);
   world.multTimer = 0;
+  world.decayT = 0;
   burst(world, p.x, p.y, '#FF3B4E', 16, 300);
   world.events.push(EVENT.HURT);
   if (world.armor <= 0) {
@@ -334,14 +524,24 @@ function firePlayer(world) {
   const p = world.player;
   const st = world.stats;
   const baseAngle = Math.atan2(p.aimY - p.y, p.aimX - p.x);
+  world.shotCount += 1;
   for (let i = 0; i < st.streams; i += 1) {
     const spread = (i - (st.streams - 1) / 2) * 0.105;
     const a = baseAngle + spread;
     world.pbullets.push({
       x: p.x + Math.cos(a) * 22, y: p.y + Math.sin(a) * 22,
       vx: Math.cos(a) * st.bulletSpeed, vy: Math.sin(a) * st.bulletSpeed,
-      damage: st.bulletDamage, radius: 4, pierce: st.pierce, bounces: st.ricochet,
+      damage: st.bulletDamage, radius: st.bulletRadius, pierce: st.pierce, bounces: st.ricochet,
       reflected: false, life: 1.6,
+    });
+  }
+  // RAIL-BARRAGE capstone: every 5th volley fires a plasma lance.
+  if (st.railbarrage && world.shotCount % 5 === 0) {
+    world.pbullets.push({
+      x: p.x + Math.cos(baseAngle) * 26, y: p.y + Math.sin(baseAngle) * 26,
+      vx: Math.cos(baseAngle) * 1400, vy: Math.sin(baseAngle) * 1400,
+      damage: 150, radius: 10, pierce: 99, bounces: 0,
+      reflected: false, life: 1.6, lance: true,
     });
   }
   world.shotsFired += st.streams;
@@ -359,20 +559,35 @@ function tryDash(world, dirX, dirY) {
   p.dashFromY = p.y;
   p.dashT = PLAYER_BASE.dashTime;
   p.dashCd = world.stats.dashCooldown;
-  p.invuln = Math.max(p.invuln, PLAYER_BASE.dashTime + 0.05);
+  p.invuln = Math.max(p.invuln, PLAYER_BASE.dashTime + 0.05 + world.stats.dashInvulnBonus);
   world.events.push(EVENT.DASH);
   return true;
 }
 
 function finishDash(world) {
   const p = world.player;
-  const x2 = clamp(p.x, DECK.x + 16, DECK.x + DECK.width - 16);
+  const sh = world.shutters;
+  const x2 = clamp(p.x, DECK.x + 16 + sh.left, DECK.x + DECK.width - 16 - sh.right);
   const y2 = clamp(p.y, DECK.y + 16, DECK.y + DECK.height - 16);
   const tether = { x1: p.dashFromX, y1: p.dashFromY, x2, y2, life: world.stats.tetherLife, maxLife: world.stats.tetherLife };
   world.tethers.push(tether);
   if (world.tethers.length > world.stats.tetherMax) world.tethers.shift();
   world.dashPoints.push({ x: x2, y: y2 });
   if (world.dashPoints.length > 3) world.dashPoints.shift();
+  // Dash Nova: the dash releases a scorching ring that clears bullets.
+  if (world.stats.dashNova > 0) {
+    const r = 160 + 40 * world.stats.dashNova;
+    let cleared = 0;
+    for (const b of world.ebullets) {
+      if (dist2(b.x, b.y, x2, y2) < r * r) { b.dead = true; cleared += 1; }
+    }
+    world.ebullets = world.ebullets.filter((b) => !b.dead);
+    for (const e of [...world.enemies]) {
+      if (e.hp > 0 && dist2(e.x, e.y, x2, y2) < r * r) damageEnemy(world, e, 60 * world.stats.dashNova, { cause: 'dashnova' });
+    }
+    if (cleared > 0) floater(world, x2, y2 - 24, `DASH NOVA x${cleared}`, '#F5A623');
+    burst(world, x2, y2, '#F5A623', 14, 300);
+  }
   // Grid lock: the last three dash endpoints form a triangle; zap what's inside.
   if (world.dashPoints.length === 3) {
     const [a, b, c] = world.dashPoints;
@@ -435,7 +650,7 @@ function fireEnemyBullet(world, e, angle, speed, damage) {
     x: e.x + Math.cos(angle) * (e.radius + 6),
     y: e.y + Math.sin(angle) * (e.radius + 6),
     vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed,
-    radius: 6, damage: damage || 1, life: 6, mortar: false,
+    radius: 6, damage: damage || 1, life: 6, mortar: false, grazed: false,
   });
 }
 
@@ -444,6 +659,7 @@ function updateEnemy(world, e, dt) {
   const def = e.def;
   const slowMul = p.slowT > 0 ? 0.45 : 1;
   if (e.flash > 0) e.flash -= dt;
+  if (e.exposedT > 0) e.exposedT -= dt;
   if (e.overcookT > 0) {
     e.overcookT -= dt;
     if (e.overcookT <= 0) e.overcooked = false;
@@ -547,6 +763,84 @@ function updateEnemy(world, e, dt) {
       }
       break;
     }
+    // ---- v2: Cinder Lancer — rail sniper with aim / lock / reload ----
+    case 'lancer': {
+      if (e.state === 'move') {
+        const adx = e.anchorX - e.x;
+        const ady = e.anchorY - e.y;
+        const ad = Math.hypot(adx, ady) || 1;
+        e.vx += (adx / ad) * e.speed * 3 * dt;
+        e.vy += (ady / ad) * e.speed * 3 * dt;
+        if (ad < 24) { e.state = 'aim'; e.stateT = def.aimTime; e.vx = 0; e.vy = 0; }
+      } else if (e.state === 'aim') {
+        e.stateT -= dt;
+        e.lockX = nx; e.lockY = ny;
+        e.vx *= 0.9; e.vy *= 0.9;
+        if (e.stateT <= 0) { e.state = 'lock'; e.stateT = def.lockTime; }
+      } else if (e.state === 'lock') {
+        e.stateT -= dt;
+        if (e.stateT <= 0) {
+          const a = Math.atan2(e.lockY, e.lockX);
+          world.ebullets.push({
+            x: e.x + Math.cos(a) * (e.radius + 8), y: e.y + Math.sin(a) * (e.radius + 8),
+            vx: Math.cos(a) * def.bulletSpeed, vy: Math.sin(a) * def.bulletSpeed,
+            radius: 5, damage: 1, life: 3, mortar: false, rail: true, grazed: false,
+          });
+          e.state = 'reload'; e.stateT = 1.4; // rear radiator open: +50% damage taken
+        }
+      } else { // reload
+        e.stateT -= dt;
+        if (e.stateT <= 0) { e.state = 'move'; }
+      }
+      break;
+    }
+    // ---- v2: Crucible Aegis — directional shield barge ----
+    case 'aegis': {
+      // Slow turn rate: the shield tracks the player at 1.2 rad/s, so
+      // flanking the barge to hit its rear core is real counterplay.
+      const target = Math.atan2(dy, dx);
+      let diff = target - e.angle;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      e.angle += clamp(diff, -1.2 * dt, 1.2 * dt);
+      e.vx += nx * e.speed * 2 * dt;
+      e.vy += ny * e.speed * 2 * dt;
+      break;
+    }
+    // ---- v2: Smelter Saw-Drone — tethered orbiting pair ----
+    case 'saw': {
+      if (e.center) {
+        const c = e.center;
+        c.x += c.vx * dt;
+        c.y += c.vy * dt;
+        if (c.x < DECK.x + 110 || c.x > DECK.x + DECK.width - 110) c.vx = -c.vx;
+        if (c.y < DECK.y + 110 || c.y > DECK.y + DECK.height - 110) c.vy = -c.vy;
+        e.angle += def.sweepSpeed * dt;
+        e.x = c.x + Math.cos(e.angle) * def.orbit;
+        e.y = c.y + Math.sin(e.angle) * def.orbit;
+        e.vx = 0; e.vy = 0;
+        // The plasma tether between the pair cuts the player on contact.
+        const partner = world.enemies.find((o) => o.id === e.pairId);
+        if (partner && partner.hp > 0 && p.invuln <= 0 && p.dashT <= 0
+          && distToSegment(p.x, p.y, e.x, e.y, partner.x, partner.y) < 18 + 14) {
+          hurtPlayer(world, 1);
+        }
+      }
+      break;
+    }
+    // ---- v2: Kiln Sower — proximity mine-layer ----
+    case 'sower': {
+      e.x += e.vx * dt;
+      if (e.x < DECK.x + 60) { e.x = DECK.x + 60; e.vx = Math.abs(e.vx); }
+      if (e.x > DECK.x + DECK.width - 60) { e.x = DECK.x + DECK.width - 60; e.vx = -Math.abs(e.vx); }
+      e.y += Math.sin(world.time * 0.8 + (e.wobble || 0)) * 12 * dt;
+      e.mineT -= dt;
+      if (e.mineT <= 0 && world.mines.length < 8) {
+        dropMine(world, e.x, e.y + 24);
+        e.mineT = def.fireInterval;
+      }
+      break;
+    }
     case 'boss': {
       e.angle += 0.25 * dt;
       if (d > 200) { e.vx += nx * e.speed * 0.8 * dt; e.vy += ny * e.speed * 0.8 * dt; }
@@ -564,21 +858,143 @@ function updateEnemy(world, e, dt) {
       if (phase2 && world.rng() < dt * 0.07) spawnEnemy(world, 'mite');
       break;
     }
+    // ---- v2: HELIOS-PRIME — three-phase final boss ----
+    case 'helios': {
+      e.angle += 0.2 * dt;
+      if (e.exposedT > 0) e.exposedT -= dt;
+      const frac = e.hp / e.maxHp;
+      // Phase transitions.
+      if (e.phase === 1 && frac <= def.phase2At) {
+        e.phase = 2;
+        e.phaseT = 0;
+        e.laserCycle = 0;
+        world.ebullets = []; // fair transition: clear the bullet curtain
+        world.shutters.target = 80;
+        burst(world, e.x, e.y, '#F5A623', 40, 420);
+        floater(world, e.x, e.y - 130, 'CONTAINMENT BREACH!', '#FFD84D');
+        world.events.push(EVENT.BOSS);
+      } else if (e.phase === 2 && frac <= def.phase3At) {
+        e.phase = 3;
+        e.phaseT = 0;
+        e.spiralT = 0;
+        e.pullT = 5;
+        world.shutters.target = 0;
+        burst(world, e.x, e.y, '#FFF1C9', 40, 460);
+        floater(world, e.x, e.y - 130, 'MELTDOWN SINGULARITY!', '#FF2E63');
+        world.events.push(EVENT.BOSS);
+      }
+      e.phaseT += dt;
+      // Hover near the top-center of the crucible.
+      const hx = 640;
+      const hy = DECK.y + 150;
+      e.vx += clamp((hx - e.x) * 0.6, -40, 40) * dt;
+      e.vy += clamp((hy - e.y) * 0.6, -40, 40) * dt;
+      e.vx *= 0.98; e.vy *= 0.98;
+      if (e.phase === 1) {
+        // Shoulder Turret Crucibles fire alternating radial ember fans.
+        if (e.fireCd <= 0) {
+          const turret = e.turrets[e.turretAlt % 2];
+          e.turretAlt += 1;
+          if (!turret.broken) {
+            const tx = e.x + Math.cos(turret.angle + e.angle * 0.4) * 95;
+            const ty = e.y + Math.sin(turret.angle + e.angle * 0.4) * 95;
+            const base = Math.atan2(dy, dx);
+            for (let i = -3; i <= 3; i += 1) {
+              world.ebullets.push({
+                x: tx, y: ty,
+                vx: Math.cos(base + i * 0.22) * def.bulletSpeed,
+                vy: Math.sin(base + i * 0.22) * def.bulletSpeed,
+                radius: 6, damage: 1, life: 6, mortar: false, grazed: false,
+              });
+            }
+          }
+          e.fireCd = def.fireInterval;
+        }
+        // Periodic Saw-Drone pairs.
+        e.sawT -= dt;
+        if (e.sawT <= 0) {
+          spawnEnemy(world, 'sawdrone', { x: e.x - 120, y: e.y + 80 });
+          spawnEnemy(world, 'sawdrone', { x: e.x + 120, y: e.y + 80 });
+          e.sawT = 9;
+        }
+      } else if (e.phase === 2) {
+        // Two slow sweeping laser beams (0.8s telegraph, 2.2s live).
+        e.laserCycle += dt;
+        if (e.laserCycle > 3) e.laserCycle = 0;
+        e.laserAngle += 0.5 * dt;
+        const live = e.laserCycle >= 0.8;
+        world.lasers = [];
+        for (const off of [0, Math.PI]) {
+          const a = e.laserAngle + off;
+          world.lasers.push({
+            x1: e.x, y1: e.y,
+            x2: e.x + Math.cos(a) * 700, y2: e.y + Math.sin(a) * 700,
+            life: 0.1, maxLife: 0.1, telegraph: !live,
+          });
+        }
+        // Inner ports fire staggered ring spreads.
+        if (e.fireCd <= 0) {
+          const n = 10;
+          const off = world.rng() * Math.PI * 2;
+          for (let i = 0; i < n; i += 1) {
+            const a = off + (i * Math.PI * 2) / n;
+            fireEnemyBullet(world, e, a, def.bulletSpeed, 1);
+          }
+          e.fireCd = 1.2;
+        }
+      } else {
+        // Phase 3: rotating spiral curtains + triple rail locks + pull pulses.
+        world.lasers = [];
+        e.spiralT -= dt;
+        if (e.spiralT <= 0) {
+          e.spiralA += 0.35;
+          for (const off of [0, Math.PI]) {
+            fireEnemyBullet(world, e, e.spiralA + off, def.bulletSpeed * 0.9, 1);
+          }
+          e.spiralT = 0.12;
+        }
+        e.railT -= dt;
+        if (e.railT <= 0) {
+          const base = Math.atan2(dy, dx);
+          for (const off of [-0.12, 0, 0.12]) {
+            world.ebullets.push({
+              x: e.x + Math.cos(base + off) * (e.radius + 8),
+              y: e.y + Math.sin(base + off) * (e.radius + 8),
+              vx: Math.cos(base + off) * 1000, vy: Math.sin(base + off) * 1000,
+              radius: 5, damage: 1, life: 3, mortar: false, rail: true, grazed: false,
+            });
+          }
+          e.railT = 3.5;
+        }
+        e.pullT -= dt;
+        if (e.pullT <= 0) {
+          p.vx += (e.x - p.x) * 0.25;
+          p.vy += (e.y - p.y) * 0.25;
+          floater(world, p.x, p.y - 30, 'GRAVITY PULSE!', '#FF2E63');
+          e.pullT = 5;
+        }
+      }
+      break;
+    }
     default: break;
   }
 
-  // Integrate velocity with damping and deck bounds.
+  // Integrate velocity with damping and deck bounds (shutters reshape it).
+  const sh = world.shutters;
   const sp = Math.hypot(e.vx, e.vy);
   const cap = e.speed * speedMul * (e.state === 'ram' ? 3 : 1);
   if (sp > cap) { e.vx = (e.vx / sp) * cap; e.vy = (e.vy / sp) * cap; }
-  e.x = clamp(e.x + e.vx * dt, DECK.x + e.radius, DECK.x + DECK.width - e.radius);
-  e.y = clamp(e.y + e.vy * dt, DECK.y + e.radius, DECK.y + DECK.height - e.radius);
-  if (e.type !== 'pylon') { e.vx *= 0.98; e.vy *= 0.98; }
+  if (e.type !== 'sawdrone') {
+    e.x = clamp(e.x + e.vx * dt, DECK.x + e.radius + sh.left, DECK.x + DECK.width - e.radius - sh.right);
+    e.y = clamp(e.y + e.vy * dt, DECK.y + e.radius, DECK.y + DECK.height - e.radius);
+  }
+  if (e.type !== 'pylon' && e.type !== 'sawdrone') { e.vx *= 0.98; e.vy *= 0.98; }
 }
 
 function updatePlayer(world, input, dt) {
   const p = world.player;
   const st = world.stats;
+  const sh = world.shutters;
   const ax = input.axis();
   if (p.dashT > 0) {
     p.dashT -= dt;
@@ -597,7 +1013,7 @@ function updatePlayer(world, input, dt) {
     p.x += p.vx * dt;
     p.y += p.vy * dt;
   }
-  p.x = clamp(p.x, DECK.x + 16, DECK.x + DECK.width - 16);
+  p.x = clamp(p.x, DECK.x + 16 + sh.left, DECK.x + DECK.width - 16 - sh.right);
   p.y = clamp(p.y, DECK.y + 16, DECK.y + DECK.height - 16);
   p.aimX = input.mouseX;
   p.aimY = input.mouseY;
@@ -614,6 +1030,17 @@ function updatePlayer(world, input, dt) {
     tryDash(world, dir.x, dir.y);
   }
   if ((pressed.has('shift') || pressed.has('e')) && world.heat >= 100) tryMeltdown(world);
+  // Corona Ring capstone: orbiting plasma halo, radius grows with the combo.
+  if (st.coronaRing) {
+    world.haloR = 80 + 10 * world.mult;
+    for (const e of [...world.enemies]) {
+      if (e.hp > 0 && dist2(e.x, e.y, p.x, p.y) < world.haloR * world.haloR) {
+        damageEnemy(world, e, 45 * dt, { cause: 'corona' });
+      }
+    }
+  } else {
+    world.haloR = 0;
+  }
   // Orbiting auto-turrets.
   if (st.turrets > 0) {
     p.turretCd -= dt;
@@ -641,6 +1068,7 @@ function updatePlayer(world, input, dt) {
 
 function updateBullets(world, dt) {
   const p = world.player;
+  const hooks = { burst, floater, damageEnemy, hurtPlayer, dropShards };
   // Player bullets.
   for (const b of world.pbullets) {
     b.x += b.vx * dt;
@@ -653,6 +1081,19 @@ function updateBullets(world, dt) {
       if (b.y < DECK.y + 4 || b.y > DECK.y + DECK.height - 4) { b.vy = -b.vy; b.bounces -= 1; b.damage *= 1.2; b.y = clamp(b.y, DECK.y + 4, DECK.y + DECK.height - 4); }
     }
     if (!dead && (b.x < DECK.x || b.x > DECK.x + DECK.width || b.y < DECK.y || b.y > DECK.y + DECK.height)) dead = true;
+    // Slag ingots block shots (Sector 11 cover).
+    if (!dead && hitIngot(world, b.x, b.y, b.damage, hooks)) dead = true;
+    // Thermal mines: shooting one before it arms detonates it safely.
+    if (!dead) {
+      for (const m of world.mines) {
+        if (m.dead) continue;
+        if (dist2(b.x, b.y, m.x, m.y) < (14 + b.radius) ** 2) {
+          detonateMine(world, m, hooks);
+          dead = true;
+          break;
+        }
+      }
+    }
     if (!dead) {
       for (const e of world.enemies) {
         if (e.hp <= 0) continue;
@@ -682,6 +1123,31 @@ function updateBullets(world, dt) {
           }
           if (ventHit) { dead = b.pierce <= 0; if (b.pierce > 0) b.pierce -= 1; continue; }
         }
+        // HELIOS-PRIME shoulder turrets absorb hits first (Phase 1).
+        if (e.type === 'helios' && e.turrets && e.phase === 1) {
+          let turretHit = false;
+          for (const tur of e.turrets) {
+            if (tur.broken) continue;
+            const tx = e.x + Math.cos(tur.angle + e.angle * 0.4) * 95;
+            const ty = e.y + Math.sin(tur.angle + e.angle * 0.4) * 95;
+            if (dist2(b.x, b.y, tx, ty) < 22 * 22) {
+              tur.hp -= b.damage;
+              e.flash = 0.09;
+              world.shotsHit += 1;
+              if (tur.hp <= 0) {
+                tur.broken = true;
+                e.exposedT = 4;
+                const gained = addScore(world, 800, MULT.vent);
+                floater(world, tx, ty - 18, `TURRET DOWN! CORE EXPOSED +${gained.toLocaleString('en-US')}`, '#FFD84D');
+                burst(world, tx, ty, '#F5A623', 22, 360);
+                dropShards(world, tx, ty, 8);
+              }
+              turretHit = true;
+              break;
+            }
+          }
+          if (turretHit) { dead = b.pierce <= 0; if (b.pierce > 0) b.pierce -= 1; continue; }
+        }
         // Mirror-Kiln front shield: rivets from the front bounce off.
         if (e.type === 'kiln') {
           const toB = Math.atan2(b.y - e.y, b.x - e.x);
@@ -691,6 +1157,28 @@ function updateBullets(world, dt) {
             burst(world, b.x, b.y, '#C65BFF', 4, 120);
             dead = true;
             break;
+          }
+        }
+        // Crucible Aegis shield: frontal shots ricochet off, rear core is x2.
+        if (e.type === 'aegis') {
+          const toB = Math.atan2(b.y - e.y, b.x - e.x);
+          let diff = Math.abs(toB - e.angle);
+          if (diff > Math.PI) diff = Math.PI * 2 - diff;
+          if (dist2(b.x, b.y, e.x, e.y) < (e.radius + b.radius + 6) ** 2) {
+            if (diff < e.def.shieldArc / 2) {
+              if (b.pierce > 0) {
+                // Piercing Slugs bypass Aegis shields.
+              } else {
+                burst(world, b.x, b.y, '#F5A623', 5, 140);
+                dead = true;
+                break;
+              }
+            } else if (diff > Math.PI - e.def.shieldArc / 2) {
+              world.shotsHit += 1;
+              damageEnemy(world, e, b.damage, { cause: b.reflected ? 'parry' : 'rivet', fromRear: true });
+              if (b.pierce > 0) { b.pierce -= 1; } else { dead = true; }
+              break;
+            }
           }
         }
         if (dist2(b.x, b.y, e.x, e.y) < (e.radius + b.radius) ** 2) {
@@ -705,7 +1193,7 @@ function updateBullets(world, dt) {
   }
   world.pbullets = world.pbullets.filter((b) => !b.dead);
 
-  // Enemy bullets: parry on dash, hurt on contact.
+  // Enemy bullets: parry on dash, graze on near-miss, hurt on contact.
   for (const b of world.ebullets) {
     b.x += b.vx * dt;
     b.y += b.vy * dt;
@@ -713,6 +1201,8 @@ function updateBullets(world, dt) {
     let dead = b.life <= 0
       || b.x < DECK.x - 20 || b.x > DECK.x + DECK.width + 20
       || b.y < DECK.y - 20 || b.y > DECK.y + DECK.height + 20;
+    // Slag ingots block enemy fire.
+    if (!dead && blocksIngot(world, b.x, b.y)) dead = true;
     if (!dead && p.dashT > 0) {
       const d2 = dist2(b.x, b.y, p.x, p.y);
       if (d2 < (world.stats.parryRadius + b.radius) ** 2) {
@@ -728,13 +1218,26 @@ function updateBullets(world, dt) {
         world.parries += 1;
         world.heat = Math.min(100, world.heat + 8 * world.stats.heatGain);
         addScore(world, 250, 0);
-        world.mult = Math.min(MULT.max, world.mult + MULT.parry);
-        world.multTimer = MULT.decaySeconds;
+        world.mult = nextTierMult(world.mult);
+        world.multTimer = world.stats.decaySeconds;
         floater(world, b.x, b.y - 14, 'PARRY x2.5', '#2CE6FF');
         burst(world, b.x, b.y, '#2CE6FF', 10, 260);
         world.events.push(EVENT.PARRY);
         p.dashCd = 0; // instant reset on a parry-reflect kill window
         dead = true;
+      }
+    }
+    // Bullet graze: skimming within 28px without being hit pays +50.
+    if (!dead && !b.grazed && p.invuln <= 0 && p.dashT <= 0) {
+      const d = Math.sqrt(dist2(b.x, b.y, p.x, p.y));
+      const hitD = 16 + b.radius;
+      if (d < hitD + MULT.grazeDist && d >= hitD) {
+        b.grazed = true;
+        world.grazes += 1;
+        world.score += MULT.grazeScore;
+        world.multTimer = Math.min(world.multTimer + MULT.grazeTime, world.stats.decaySeconds);
+        floater(world, b.x, b.y - 14, `+${MULT.grazeScore} GRAZE`, '#38D9F5');
+        world.events.push(EVENT.SHARD);
       }
     }
     if (!dead && p.invuln <= 0 && p.dashT <= 0) {
@@ -857,14 +1360,14 @@ function updateParticles(world, dt) {
 
 function maybeSectorClear(world) {
   if (world.spawnQueue.length === 0 && world.enemies.length === 0 && world.state === 'play') {
-    const def = SECTORS[Math.min(world.sector, 10) - 1];
+    const def = SECTORS[Math.min(world.sector, SECTORS.length) - 1];
     const rankBonus = { D: 1, C: 1.15, B: 1.3, A: 1.5, S: 1.8, 'S+': 2.2 }[rankFor(world.score)] || 1;
     const bonus = Math.round(def.bonus * rankBonus);
     const noHit = world.sectorDamageTaken === 0 ? 1500 : 0;
     world.score += bonus + noHit;
     floater(world, 640, 300, `SECTOR CLEAR +${(bonus + noHit).toLocaleString('en-US')}`, '#FFD84D');
     world.events.push(EVENT.SECTOR);
-    if (world.sector >= 10) {
+    if (world.sector >= SECTORS.length) {
       gameOver(world, true);
       return;
     }
@@ -874,7 +1377,8 @@ function maybeSectorClear(world) {
 }
 
 function rollOffer(world) {
-  const available = UPGRADES.filter((u) => (world.upgrades[u.id] || 0) < 3);
+  const available = FORGE_NODES.filter((u) => (world.upgrades[u.id] || 0) < u.cost.length
+    && (!u.parent || (world.upgrades[u.parent] || 0) >= 1));
   const out = [];
   const pool = [...available];
   while (out.length < 3 && pool.length > 0) {
@@ -890,7 +1394,7 @@ export function buyUpgrade(world, index) {
   if (!u) return false;
   const tier = world.upgrades[u.id] || 0;
   const cost = u.cost[tier];
-  if (world.shards < cost) return false;
+  if (cost === undefined || world.shards < cost) return false;
   world.shards -= cost;
   world.upgrades[u.id] = tier + 1;
   world.stats = derivedStats(world);
@@ -944,6 +1448,7 @@ export function stepWorld(world, input, dt) {
 
 function updatePlay(world, input, dt, attract) {
   const p = world.player;
+  const hooks = { burst, floater, damageEnemy, hurtPlayer, dropShards };
   // Spawning.
   if (world.spawnQueue.length > 0) {
     world.spawnTimer -= dt;
@@ -975,13 +1480,17 @@ function updatePlay(world, input, dt, attract) {
   world.enemies = world.enemies.filter((e) => e.hp > 0);
   updateDrops(world, dt);
   updateHazards(world, dt);
+  updateCrucible(world, dt, hooks);
   updateParticles(world, dt);
-  // Multiplier decay.
+  // Heat Multiplier decay: full window, then one ladder rung per second.
   if (world.multTimer > 0) {
     world.multTimer -= dt;
-    if (world.multTimer <= 0 && world.mult > 1) world.mult = Math.max(1, world.mult - dt * 2);
   } else if (world.mult > 1) {
-    world.mult = Math.max(1, world.mult - dt * 1.2);
+    world.decayT += dt;
+    if (world.decayT >= 1) {
+      world.decayT = 0;
+      world.mult = prevTierMult(world.mult);
+    }
   }
   // Passive heat trickle so Meltdown stays reachable.
   if (!attract) world.heat = Math.min(100, world.heat + 0.8 * dt);
@@ -1043,6 +1552,24 @@ export function autopilot(world, input) {
   if (threat && p.dashCd <= 0) {
     input.pressed.add(' ');
   }
+  // Dodge flare-vent columns: steer out of a telegraphing/blasting lane.
+  for (const v of world.vents) {
+    const cycle = (world.time + v.pair * (VENT_CYCLE / 2)) % VENT_CYCLE;
+    if (cycle < VENT_TELEGRAPH + VENT_BLAST && Math.abs(p.x - v.x) < v.w / 2 + 30) {
+      input.ax = p.x < v.x ? -1 : 1;
+      break;
+    }
+  }
+  // Keep clear of armed thermal mines.
+  for (const m of world.mines) {
+    if (m.armT > 0) continue;
+    const d = Math.hypot(m.x - p.x, m.y - p.y) || 1;
+    if (d < 150) {
+      input.ax = (p.x - m.x) / d;
+      input.ay = (p.y - m.y) / d;
+      break;
+    }
+  }
   if (world.heat >= 100 && world.tethers.length >= 2 && world.enemies.length >= 4) {
     input.pressed.add('Shift');
   }
@@ -1065,6 +1592,9 @@ export function snapshot(world) {
     enemies: world.enemies.map((e) => [e.type, round(e.x), round(e.y), Math.round(e.hp * 10) / 10]),
     pbullets: world.pbullets.length,
     ebullets: world.ebullets.length,
+    mines: world.mines.length,
+    ingots: world.ingots.length,
+    lasers: world.lasers.length,
     state: world.state,
   });
 }

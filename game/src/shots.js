@@ -4,9 +4,10 @@
 // so each frame is what the game really looks like — and the same seed
 // always gives the same frame.
 
-import { DECK } from './config.js';
+import { DECK, FORGE_NODES } from './config.js';
 import { createSyntheticInput } from './input.js';
 import { clamp, range } from './random.js';
+import { initCrucible } from './crucible.js';
 import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 import {
   autopilot, derivedStats, spawnEnemy, startRun, stepWorld,
@@ -120,114 +121,150 @@ export function stageDemo(name, world) {
   world.player.y = 410;
 
   if (demo === 'cover') {
-    world.sector = 5;
-    world.score = 84750;
-    world.mult = 9.5;
-    world.multTimer = 4.2;
-    world.heat = 100;
+    // Hero cover: Sector 14, HELIOS-PRIME Phase 2 (Corona Breach).
+    world.sector = 14;
+    initCrucible(world, 14);
+    world.shutters.left = 80;
+    world.shutters.right = 80;
+    world.shutters.target = 80;
+    world.score = 68450;
+    world.mult = 6.0;
+    world.multTimer = 3.6;
+    world.heat = 82;
     world.shards = 480;
     world.armor = 5;
-    world.combo = 31;
-    world.peakCombo = 42;
+    world.combo = 27;
+    world.peakCombo = 35;
     world.kills = 87;
     world.parries = 18;
-    world.upgrades = { twinbore: 2, capacitor: 2, shears: 3, turret: 1, magnet: 2, plating: 1 };
+    world.grazes = 31;
+    world.player.x = 560;
+    world.player.y = 540;
+    world.player.aimX = 640;
+    world.player.aimY = 210;
+    world.upgrades = { twinbore: 2, piercing: 1, thrusters: 2, phasedash: 1, magnet: 2, plating: 1, stabilizer: 1 };
     world.stats = derivedStats(world);
-    const boss = spawnEnemy(world, 'warden', { x: 780, y: 340 });
-    boss.vents[0].broken = true;
-    boss.vents[0].hp = 0;
-    boss.ventBroken = 1;
-    boss.hp = 1240;
+    const boss = spawnEnemy(world, 'helios', { x: 640, y: 210 });
+    boss.hp = Math.round(boss.maxHp * 0.4);
+    boss.phase = 2;
+    boss.laserAngle = 0.6;
+    boss.laserCycle = 1.2;
+    boss.turrets[0].broken = true;
+    boss.turrets[0].hp = 0;
+    // Two sweeping laser beams, live.
+    for (const off of [0, Math.PI]) {
+      const a = boss.laserAngle + off;
+      world.lasers.push({
+        x1: boss.x, y1: boss.y,
+        x2: boss.x + Math.cos(a) * 700, y2: boss.y + Math.sin(a) * 700,
+        life: 0.1, maxLife: 0.1, telegraph: false,
+      });
+    }
+    // Tethered Saw-Drone pair on the left flank.
+    const saw1 = spawnEnemy(world, 'sawdrone', { x: 300, y: 340 });
+    const saw2 = spawnEnemy(world, 'sawdrone', { x: 380, y: 420 });
+    saw1.center = { x: 340, y: 380, vx: 60, vy: 40 };
+    saw2.center = saw1.center;
+    saw1.angle = 0.4;
+    saw2.angle = 0.4 + Math.PI;
+    // Cinder Lancer locking from the top-right.
+    const lancer = spawnEnemy(world, 'lancer', { x: 1050, y: 180 });
+    lancer.state = 'lock';
+    lancer.stateT = 0.2;
+    lancer.lockX = (world.player.x - lancer.x) / 640;
+    lancer.lockY = (world.player.y - lancer.y) / 640;
     seedEnemies(world, [
-      ['mite', 470, 360, true], ['mite', 520, 430, true], ['mite', 400, 470, true],
-      ['mite', 560, 380, true], ['hulk', 610, 460, true], ['riveter', 900, 220, false],
-      ['wasp', 980, 430, false], ['mite', 700, 240, false],
+      ['mite', 470, 360, true], ['mite', 520, 430, true], ['mite', 700, 300, false],
+      ['wasp', 980, 430, false], ['riveter', 900, 220, false],
     ]);
-    addTether(world, 420, 410, 560, 330);
-    addTether(world, 560, 330, 620, 480);
-    addTether(world, 620, 480, 420, 410);
-    // Reflected cyan-core projectiles streaking back at the boss.
-    for (const [x, y, ang] of [[520, 380, -0.35], [560, 420, -0.15], [500, 430, -0.5]]) {
+    // Twin piercing rail bolts into the boss core.
+    for (const [x, y, ang] of [[600, 480, -1.25], [620, 500, -1.2]]) {
       world.pbullets.push({ x, y, vx: Math.cos(ang) * 900, vy: Math.sin(ang) * 900, damage: 62.5, radius: 5, pierce: 1, bounces: 0, reflected: true, life: 2 });
     }
-    // Boss radial volley, frozen mid-flight.
-    for (let i = 0; i < 12; i += 1) {
-      const a = (i * Math.PI * 2) / 12 + 0.3;
-      world.ebullets.push({ x: 780 + Math.cos(a) * 110, y: 340 + Math.sin(a) * 110, vx: Math.cos(a) * 360, vy: Math.sin(a) * 360, radius: 6, damage: 1, life: 6, mortar: false });
+    // Crescent of enemy projectiles curving around the player.
+    for (let i = 0; i < 10; i += 1) {
+      const a = -0.4 + (i * Math.PI) / 9;
+      world.ebullets.push({ x: 640 + Math.cos(a) * 220, y: 380 + Math.sin(a) * 160, vx: Math.cos(a + 1.2) * 360, vy: Math.sin(a + 1.2) * 360, radius: 6, damage: 1, life: 6, mortar: false, grazed: false });
     }
-    placeShards(world, 420, 410, 18);
-    addFloater(world, 520, 300, 'GRID LOCK +1,600!', '#2CE6FF');
-    addFloater(world, 470, 350, 'PARRY x2.5!', '#FFD84D');
+    placeShards(world, 560, 540, 14);
+    addFloater(world, 640, 300, '+1,200', '#FFD84D');
+    addFloater(world, 600, 500, '+50 GRAZE', '#38D9F5');
+    addFloater(world, 700, 260, 'SOLAR FLARE!', '#FFD84D');
     for (let i = 0; i < 26; i += 1) {
       const a = world.rng() * Math.PI * 2;
-      world.particles.push({ x: 700 + Math.cos(a) * range(world.rng, 10, 90), y: 340 + Math.sin(a) * range(world.rng, 10, 90), vx: Math.cos(a) * 120, vy: Math.sin(a) * 120, life: 0.6, maxLife: 0.7, size: range(world.rng, 3, 8), color: i % 2 ? '#FF9E1B' : '#FFD84D', shape: 'tri' });
+      world.particles.push({ x: 640 + Math.cos(a) * range(world.rng, 10, 110), y: 210 + Math.sin(a) * range(world.rng, 10, 110), vx: Math.cos(a) * 120, vy: Math.sin(a) * 120, life: 0.6, maxLife: 0.7, size: range(world.rng, 3, 8), color: i % 2 ? '#F5A623' : '#FFD84D', shape: 'tri' });
     }
-    world.scorch.push({ x: 520, y: 420, r: 60, life: 7, maxLife: 8 });
-    world.scorch.push({ x: 760, y: 380, r: 80, life: 6, maxLife: 8 });
-    return { screen: SCREEN_PLAY, best: 84750 };
+    world.scorch.push({ x: 560, y: 520, r: 60, life: 7, maxLife: 8 });
+    world.scorch.push({ x: 700, y: 300, r: 80, life: 6, maxLife: 8 });
+    return { screen: SCREEN_PLAY, best: 68450 };
   }
 
   if (demo === 'chaos') {
-    world.sector = 8;
+    // Sector 13 showcase: flare column blazing, Aegis + Sower mine chain.
+    world.sector = 13;
+    initCrucible(world, 13);
+    world.time = 1.5; // vent pair 0 is mid-blast at this clock
     world.score = 62300;
     world.mult = 8.0;
     world.multTimer = 3.8;
     world.heat = 100;
     world.shards = 310;
-    world.combo = 27;
-    world.peakCombo = 35;
+    world.combo = 24;
+    world.peakCombo = 31;
     world.kills = 64;
-    world.upgrades = { twinbore: 2, capacitor: 3, shears: 2, primer: 2, turbine: 1 };
+    world.player.x = 700;
+    world.player.y = 480;
+    world.player.aimX = 850;
+    world.player.aimY = 380;
+    world.upgrades = { twinbore: 2, piercing: 1, thrusters: 2, phasedash: 1, dashnova: 1, plating: 1, magnet: 1 };
     world.stats = derivedStats(world);
+    const aegis = spawnEnemy(world, 'aegis', { x: 850, y: 380 });
+    aegis.angle = Math.atan2(world.player.y - aegis.y, world.player.x - aegis.x);
+    spawnEnemy(world, 'sower', { x: 400, y: 200 });
     seedEnemies(world, [
-      ['kiln', 700, 300, true], ['kiln', 900, 420, true], ['weaver', 820, 240, true],
-      ['pylon', 980, 300, true], ['pylon', 620, 520, false], ['wasp', 760, 480, true],
-      ['weaver', 560, 280, false], ['mite', 680, 380, true], ['mite', 840, 360, true],
+      ['lancer', 980, 240, false], ['kiln', 620, 300, true], ['mortar', 900, 480, false],
+      ['mite', 680, 380, true], ['mite', 840, 360, true], ['wasp', 760, 520, true],
     ]);
-    addTether(world, 420, 410, 700, 300);
-    addTether(world, 700, 300, 900, 420);
-    addTether(world, 900, 420, 760, 520);
-    addTether(world, 760, 520, 420, 410);
-    addTether(world, 560, 280, 820, 240);
-    for (let i = 0; i < 40; i += 1) {
-      const cx = [700, 900, 820][i % 3];
-      const cy = [300, 420, 240][i % 3];
+    // An armed mine mid-chain, ring drawn.
+    world.mines.push({ x: 700, y: 330, armT: 0, life: 5, dead: false });
+    world.mines.push({ x: 560, y: 300, armT: 0.4, life: 5.5, dead: false });
+    addTether(world, 700, 480, 850, 380);
+    for (let i = 0; i < 30; i += 1) {
       const a = world.rng() * Math.PI * 2;
-      world.particles.push({ x: cx + Math.cos(a) * range(world.rng, 5, 60), y: cy + Math.sin(a) * range(world.rng, 5, 60), vx: Math.cos(a) * 200, vy: Math.sin(a) * 200, life: 0.6, maxLife: 0.7, size: range(world.rng, 3, 9), color: ['#E8FCFF', '#2CE6FF', '#FF9E1B'][i % 3], shape: 'tri' });
+      world.particles.push({ x: 700 + Math.cos(a) * range(world.rng, 5, 70), y: 330 + Math.sin(a) * range(world.rng, 5, 70), vx: Math.cos(a) * 200, vy: Math.sin(a) * 200, life: 0.6, maxLife: 0.7, size: range(world.rng, 3, 9), color: ['#E8FCFF', '#FF9E1B', '#FFD84D'][i % 3], shape: 'tri' });
     }
-    addFloater(world, 640, 240, 'CHAIN x8 // +12,400!', '#FFD84D');
-    addFloater(world, 700, 300, 'MELTDOWN!', '#E8FCFF');
-    placeShards(world, 640, 360, 12);
+    addFloater(world, 700, 300, 'MINE CHAIN! +2,400', '#FF9E1B');
+    addFloater(world, 640, 240, 'x8.0 OVERDRIVE', '#FFD84D');
+    placeShards(world, 700, 480, 12);
     return { screen: SCREEN_PLAY, best: 62300 };
   }
 
   if (demo === 'upgrades') {
-    world.sector = 6;
+    // Forge Matrix tree after Sector 12: 7 nodes lit across 3 branches.
+    world.sector = 12;
     world.score = 41200;
     world.mult = 3.5;
     world.shards = 480;
     world.armor = 4;
     world.kills = 52;
     world.state = 'upgrade';
-    world.upgrades = { twinbore: 1, capacitor: 1, magnet: 1, thrusters: 1 };
+    world.upgrades = { twinbore: 2, piercing: 1, thrusters: 2, phasedash: 1, plating: 2, magnet: 1, stabilizer: 1 };
     world.stats = derivedStats(world);
-    world.offer = [
-      { id: 'twinbore', name: 'TUNGSTEN TWIN-BORE', desc: '+1 parallel rivet stream per rank', cost: [120, 240, 420], icon: 'twin' },
-      { id: 'shears', name: 'MIRROR-EDGE SHEARS', desc: 'Parry radius +28px, reflected bolts split 3-way', cost: [130, 260, 400], icon: 'shear' },
-      { id: 'turret', name: 'AUTO-TURRET PYLON', desc: 'Orbiting welder satellite fires spark bolts', cost: [200, 380, 600], icon: 'tur' },
-    ];
+    const byId = (id) => FORGE_NODES.find((n) => n.id === id);
+    world.offer = [byId('heavybore'), byId('dashnova'), byId('refinery')];
     seedEnemies(world, []);
     return { screen: SCREEN_PLAY, best: 41200 };
   }
 
-  // debrief: a completed S-rank run ticket.
-  world.sector = 10;
-  world.score = 96400;
-  world.mult = 11.5;
+  // debrief: a completed S+ run — HELIOS-PRIME broken in Sector 14.
+  world.sector = 14;
+  world.score = 148600;
+  world.mult = 8.0;
   world.shards = 1240;
   world.armor = 3;
   world.kills = 214;
   world.parries = 25;
+  world.grazes = 31;
   world.overcookedKills = 61;
   world.triangles = 9;
   world.meltdowns = 5;
@@ -235,10 +272,14 @@ export function stageDemo(name, world) {
   world.peakCombo = 58;
   world.combo = 58;
   world.runTime = 742;
-  world.upgrades = { twinbore: 3, capacitor: 2, shears: 3, primer: 2, thrusters: 2, plating: 1, turbine: 1, magnet: 2 };
+  world.upgrades = {
+    twinbore: 3, piercing: 2, heavybore: 2, railbarrage: 1,
+    thrusters: 3, phasedash: 2, dashnova: 2, overheat: 2, coronaring: 1,
+    plating: 3, magnet: 2, stabilizer: 2, refinery: 2, siphon: 1,
+  };
   world.stats = derivedStats(world);
   world.victory = true;
-  world.grade = 'S';
+  world.grade = 'S+';
   world.state = 'over';
-  return { screen: SCREEN_OVER, best: 96400 };
+  return { screen: SCREEN_OVER, best: 148600 };
 }

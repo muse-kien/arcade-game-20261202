@@ -1,13 +1,13 @@
-// KILN-9: HELIOS BREAKER — tuning, palette, enemy and sector tables.
-// Every number that shapes play lives here so the game can be balanced
-// without touching the simulation code.
+// KILN-9: HELIOS BREAKER — CORONA OVERDRIVE (v2) — tuning, palette,
+// enemy and sector tables. Every number that shapes play lives here so
+// the game can be balanced without touching the simulation code.
 
 export const FIELD = { width: 1280, height: 720 };
 export const DECK = { x: 80, y: 64, width: 1120, height: 584 };
 export const STEP = 1 / 60;
 
 export const PALETTE = {
-  void: '#0B0E13',
+  void: '#0B0D12',
   deck: '#141922',
   grate: '#1E2633',
   rail: '#181E29',
@@ -15,13 +15,20 @@ export const PALETTE = {
   muted: '#8B99AE',
   ink: '#F2F5FA',
   cyan: '#2CE6FF',
+  cyanBright: '#38D9F5',
   cyanWhite: '#E8FCFF',
   amber: '#FF9E1B',
   gold: '#FFD84D',
+  goldMolten: '#F5A623',
   crimson: '#FF3B4E',
   oxide: '#B8293D',
   violet: '#C65BFF',
   mint: '#34E89E',
+  emerald: '#2EE59D',
+  rose: '#FF2E63',
+  whiteHot: '#FFF1C9',
+  overdrive: '#FFB800',
+  hazard: '#FF4D2E',
 };
 
 // Player base stats. Upgrades modify a copy of these at run time.
@@ -52,7 +59,20 @@ export const MULT = {
   vent: 2.0,
   max: 12,
   decaySeconds: 4.5,
+  // Visible Heat Multiplier ladder (v2 spec): kills climb one rung.
+  tiers: [1, 2, 3, 4, 6, 8],
+  grazeDist: 28,
+  grazeScore: 50,
+  grazeTime: 0.6,
 };
+
+// Kill-streak callouts shown beside the multiplier gauge.
+export const STREAKS = [
+  { at: 5, label: 'IGNITED' },
+  { at: 10, label: 'WHITE HOT' },
+  { at: 20, label: 'SOLAR FLARE' },
+  { at: 35, label: 'SUPERNOVA' },
+];
 
 // Enemy roster. hp / speed / score / shards follow the design spec.
 export const ENEMIES = {
@@ -94,14 +114,46 @@ export const ENEMIES = {
     score: 850, shards: 7, damage: 1, color: '#FFD84D', behavior: 'weaver',
     fireInterval: 3.4, bulletSpeed: 400, range: 420,
   },
+  // ---- v2: Inner Crucible enemies ----
+  lancer: {
+    name: 'Cinder Lancer', shape: 'needle', hp: 90, speed: 170, radius: 15,
+    score: 500, shards: 4, damage: 1, color: '#FF2E63', behavior: 'lancer',
+    fireInterval: 3.4, bulletSpeed: 1150, aimTime: 0.9, lockTime: 0.3, range: 640,
+  },
+  aegis: {
+    name: 'Crucible Aegis', shape: 'barge', hp: 320, speed: 55, radius: 30,
+    score: 900, shards: 8, damage: 1, color: '#F5A623', behavior: 'aegis',
+    shieldArc: (130 * Math.PI) / 180, rearMult: 2,
+  },
+  sawdrone: {
+    name: 'Smelter Saw-Drone', shape: 'rotor', hp: 70, speed: 200, radius: 14,
+    score: 450, shards: 3, damage: 1, color: '#F5A623', behavior: 'saw',
+    orbit: 90, sweepSpeed: 1.4, chainRadius: 150, chainDamage: 120,
+  },
+  sower: {
+    name: 'Kiln Sower', shape: 'sower', hp: 240, speed: 70, radius: 26,
+    score: 800, shards: 6, damage: 1, color: '#B8293D', behavior: 'sower',
+    fireInterval: 2.6, mineArm: 1.0, mineLife: 6, mineRadius: 110, mineDamage: 1,
+  },
   warden: {
     name: 'FORGE-WARDEN MK.IX', shape: 'dreadnought', hp: 1800, speed: 110, radius: 64,
     score: 5000, shards: 35, damage: 2, color: '#B8293D', behavior: 'boss',
     fireInterval: 2.6, bulletSpeed: 360, ventHp: 250,
   },
+  // ---- v2: final boss, Sector 14 ----
+  helios: {
+    name: 'HELIOS-PRIME', shape: 'prism', hp: 5200, speed: 60, radius: 110,
+    score: 25000, shards: 120, damage: 2, color: '#F5A623', behavior: 'helios',
+    fireInterval: 2.4, bulletSpeed: 380, turretHp: 320, phase2At: 0.66, phase3At: 0.33,
+  },
 };
 
-// Ten named sectors. Each entry is { type, count } spawn orders.
+// Elites pay +30% Scrap with the Scrap Refinery node.
+export const ELITE_TYPES = new Set([
+  'hulk', 'mortar', 'kiln', 'weaver', 'aegis', 'sower', 'warden', 'helios',
+]);
+
+// Fourteen named sectors. Each entry is { type, count } spawn orders.
 export const SECTORS = [
   { name: 'SECTOR 01 // INTAKE GRATE', bonus: 1000, spawn: [{ type: 'mite', count: 18 }, { type: 'riveter', count: 4 }] },
   { name: 'SECTOR 02 // SLAG TROUGH', bonus: 1500, spawn: [{ type: 'mite', count: 22 }, { type: 'riveter', count: 6 }, { type: 'hulk', count: 3 }] },
@@ -113,21 +165,46 @@ export const SECTORS = [
   { name: 'SECTOR 08 // OVERCLOCK FOUNDRY', bonus: 6800, spawn: [{ type: 'mite', count: 24 }, { type: 'weaver', count: 5 }, { type: 'wasp', count: 6 }, { type: 'kiln', count: 4 }, { type: 'pylon', count: 4 }] },
   { name: 'SECTOR 09 // WHITE-DWARF CORE', bonus: 8500, spawn: [{ type: 'mite', count: 24 }, { type: 'riveter', count: 10 }, { type: 'wasp', count: 8 }, { type: 'hulk', count: 6 }, { type: 'kiln', count: 4 }, { type: 'weaver', count: 6 }] },
   { name: 'SECTOR 10 // KILN-9 MELTDOWN', bonus: 25000, boss: true, spawn: [{ type: 'warden', count: 1 }, { type: 'weaver', count: 4 }, { type: 'wasp', count: 8 }] },
+  // ---- v2: Inner Crucible ----
+  { name: 'SECTOR 11 // SLAG CONVEYOR', bonus: 9000, hazard: 'conveyor', spawn: [{ type: 'mite', count: 16 }, { type: 'lancer', count: 4 }, { type: 'aegis', count: 2 }, { type: 'sower', count: 2 }, { type: 'riveter', count: 6 }] },
+  { name: 'SECTOR 12 // MAGNETIC INDUCTION RINGS', bonus: 11000, hazard: 'coils', spawn: [{ type: 'sawdrone', count: 4 }, { type: 'lancer', count: 4 }, { type: 'weaver', count: 4 }, { type: 'wasp', count: 6 }, { type: 'mite', count: 16 }] },
+  { name: 'SECTOR 13 // FLARE VENTILATION SHAFT', bonus: 14000, hazard: 'vents', spawn: [{ type: 'sower', count: 4 }, { type: 'aegis', count: 3 }, { type: 'lancer', count: 4 }, { type: 'kiln', count: 4 }, { type: 'mortar', count: 4 }, { type: 'mite', count: 18 }] },
+  { name: 'SECTOR 14 // THE HELIOS CRUCIBLE', bonus: 50000, boss: true, hazard: 'crucible', spawn: [{ type: 'helios', count: 1 }, { type: 'sawdrone', count: 2 }, { type: 'lancer', count: 2 }, { type: 'mite', count: 6 }] },
 ];
 
-// Ten named foundry upgrades, three tiers each. cost[tier] buys tier+1.
-export const UPGRADES = [
-  { id: 'twinbore', name: 'TUNGSTEN TWIN-BORE', desc: '+1 parallel rivet stream per rank', cost: [120, 240, 420], icon: 'twin' },
-  { id: 'capacitor', name: 'ARC-CAPACITOR MESH', desc: '+1 max Flux Tether, +1.2s tether life', cost: [100, 200, 350], icon: 'mesh' },
-  { id: 'shears', name: 'MIRROR-EDGE SHEARS', desc: 'Parry radius +28px, reflected bolts split 3-way', cost: [130, 260, 400], icon: 'shear' },
-  { id: 'primer', name: 'SLAG-CHAIN PRIMER', desc: 'Overcooked kills detonate for AoE damage', cost: [140, 280, 450], icon: 'chain' },
-  { id: 'thrusters', name: 'HYDRAULIC THRUSTER VANES', desc: '+12% glide speed, -0.25s dash cooldown', cost: [90, 180, 300], icon: 'vane' },
-  { id: 'plating', name: 'HULL RIVET PLATING', desc: '+1 max armor plate, instant +1 repair', cost: [150, 300, 500], icon: 'plate' },
-  { id: 'turbine', name: 'HEAT-SINK TURBINE', desc: '+25% heat charge, +60px meltdown radius', cost: [110, 220, 360], icon: 'turb' },
-  { id: 'rifling', name: 'RICOCHET RIFLING', desc: 'Rivets bounce off walls, +20% dmg per bounce', cost: [130, 250, 400], icon: 'rico' },
-  { id: 'magnet', name: 'SALVAGE MAGNET ARRAY', desc: '+80px shard pickup radius, +15% shard value', cost: [85, 170, 280], icon: 'mag' },
-  { id: 'turret', name: 'AUTO-TURRET PYLON', desc: 'Orbiting welder satellite fires spark bolts', cost: [200, 380, 600], icon: 'tur' },
+// FORGE MATRIX — the v2 upgrade tree: 3 branches x 5 nodes.
+// root (tier 0) -> 2 mid nodes -> 1 mid node -> capstone.
+// cost[tier] buys tier+1; max rank = cost.length. `parent` must be owned
+// (rank >= 1) before the node can be offered.
+export const FORGE_NODES = [
+  // Branch 1: KINETIC ORDNANCE (cyan)
+  { id: 'twinbore', branch: 'kinetic', tier: 0, parent: null, name: 'TWIN VULCAN', desc: 'Faster fire rate, +1 parallel rivet stream per rank', cost: [120, 240, 420], icon: 'twin' },
+  { id: 'piercing', branch: 'kinetic', tier: 1, parent: 'twinbore', name: 'PIERCING SLUGS', desc: 'Shots pass through +1 target, bypass Aegis shields', cost: [180, 340], icon: 'pier' },
+  { id: 'ricochet', branch: 'kinetic', tier: 1, parent: 'twinbore', name: 'SPLIT RICOCHET', desc: 'Side bolts bounce once off arena walls', cost: [160, 320], icon: 'rico' },
+  { id: 'heavybore', branch: 'kinetic', tier: 2, parent: 'piercing', name: 'HEAVY BORE', desc: 'Wider projectiles, +25% damage, bigger knockback', cost: [200, 380], icon: 'bore' },
+  { id: 'railbarrage', branch: 'kinetic', tier: 3, parent: 'heavybore', name: 'RAIL-BARRAGE', desc: 'CAPSTONE: every 5th shot fires a plasma lance', cost: [600], icon: 'rail' },
+  // Branch 2: THERMAL REACTOR (gold)
+  { id: 'thrusters', branch: 'thermal', tier: 0, parent: null, name: 'THRUSTER OVERCLOCK', desc: '+12% glide speed, -0.25s dash cooldown', cost: [90, 180, 300], icon: 'vane' },
+  { id: 'phasedash', branch: 'thermal', tier: 1, parent: 'thrusters', name: 'PHASE DASH', desc: 'Shorter dash cooldown, longer invulnerability trail', cost: [150, 300], icon: 'phas' },
+  { id: 'dashnova', branch: 'thermal', tier: 2, parent: 'phasedash', name: 'DASH NOVA', desc: 'Dashing releases a scorching ring that clears bullets', cost: [180, 360], icon: 'nova' },
+  { id: 'overheat', branch: 'thermal', tier: 1, parent: 'thrusters', name: 'OVERHEAT VENT', desc: 'Rapid firing charges a burst shockwave on kill', cost: [170, 340], icon: 'vent' },
+  { id: 'coronaring', branch: 'thermal', tier: 3, parent: 'overheat', name: 'CORONA RING', desc: 'CAPSTONE: orbiting plasma halo, radius grows with combo', cost: [650], icon: 'coro' },
+  // Branch 3: SALVAGE HARVEST (emerald)
+  { id: 'plating', branch: 'salvage', tier: 0, parent: null, name: 'REINFORCED PLATING', desc: '+1 max hull integrity, instant +1 repair', cost: [150, 300, 500], icon: 'plate' },
+  { id: 'magnet', branch: 'salvage', tier: 1, parent: 'plating', name: 'MAGNET CORE', desc: '+80px Scrap vacuum radius, +15% Scrap value', cost: [85, 170], icon: 'mag' },
+  { id: 'stabilizer', branch: 'salvage', tier: 2, parent: 'magnet', name: 'COMBO STABILIZER', desc: '+2.0s slower multiplier decay window', cost: [140, 280], icon: 'stab' },
+  { id: 'refinery', branch: 'salvage', tier: 2, parent: 'magnet', name: 'SCRAP REFINERY', desc: '+30% Scrap value from elites and slag ingots', cost: [160, 320], icon: 'refi' },
+  { id: 'siphon', branch: 'salvage', tier: 3, parent: 'refinery', name: 'OVERDRIVE SIPHON', desc: 'CAPSTONE: kills at x6.0+ restore hull, drop double Scrap', cost: [550], icon: 'siph' },
 ];
+
+// The loadout dock and offer code read UPGRADES; it is the Forge tree.
+export const UPGRADES = FORGE_NODES;
+
+export const BRANCHES = {
+  kinetic: { name: 'KINETIC ORDNANCE', color: '#38D9F5' },
+  thermal: { name: 'THERMAL REACTOR', color: '#F5A623' },
+  salvage: { name: 'SALVAGE HARVEST', color: '#2EE59D' },
+};
 
 export const PICKUPS = {
   coolant: { name: 'COOLANT', color: '#34E89E', effect: 'armor' },

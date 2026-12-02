@@ -18,7 +18,9 @@ import { setMuted, sfx, unlockAudio } from './audio.js';
 const params = new URLSearchParams(location.search);
 const seed = Number(params.get('seed') || '20261202') | 0;
 const shot = params.get('shot');
-const demo = params.get('demo');
+// ?stage= is a short alias for the demo scenes (?stage=cover|tree|sec13).
+const stageAlias = { cover: 'cover', tree: 'upgrades', sec13: 'chaos' }[params.get('stage') || ''] || null;
+const demo = params.get('demo') || stageAlias;
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
