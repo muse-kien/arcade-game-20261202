@@ -5,12 +5,12 @@
 
 import { readFileSync, readdirSync } from 'node:fs';
 import { ENEMIES, FORGE_NODES, SECTORS } from './game/src/config.js';
-import { coilPhase, detonateMine, hitIngot, ventPhase } from './game/src/crucible.js';
-import { createRandom } from './game/src/random.js';
+import { coilPhase, detonateMine, hitIngot, updateCrucible, ventPhase } from './game/src/crucible.js';
+import { createRandom, distToSegment } from './game/src/random.js';
 import { createSyntheticInput } from './game/src/input.js';
 import {
   autopilot, buyUpgrade, createWorld, derivedStats, halveTierMult, nextTierMult,
-  prevTierMult, snapshot, spawnEnemy, startRun, startSector, stepWorld, streakLabel,
+  prevTierMult, rankFor, snapshot, spawnEnemy, startRun, startSector, stepWorld, streakLabel,
   tryMeltdown,
 } from './game/src/world.js';
 
@@ -492,6 +492,323 @@ console.log('v2: determinism holds in the Inner Crucible');
   const d = runAt(7, 13, 10);
   check('sector 13 autopilot: same seed => identical snapshot', snapshot(c) === snapshot(d));
   check('sector 11 run actually fought (score > 0, kills > 0)', a.score > 0 && a.kills > 0, `score=${a.score} kills=${a.kills}`);
+}
+
+console.log('v2 fix: entity ids live in world state, not a module counter');
+{
+  const w1 = createWorld(101);
+  startRun(w1);
+  const a = spawnEnemy(w1, 'mite');
+  const b = spawnEnemy(w1, 'riveter');
+  const w2 = createWorld(101);
+  startRun(w2);
+  const c = spawnEnemy(w2, 'mite');
+  const d = spawnEnemy(w2, 'riveter');
+  check('two fresh worlds with the same seed assign identical entity ids', a.id === c.id && b.id === d.id, `a=${a.id} c=${c.id} b=${b.id} d=${d.id}`);
+  check('snapshots carry entity ids', (() => {
+    const s = JSON.parse(snapshot(w1));
+    return Array.isArray(s.enemies) && s.enemies.length === 2 && s.enemies[0].length === 5 && s.enemies[0][0] === a.id;
+  })());
+}
+
+console.log('v2 fix: determinism holds in sectors 12 and 14');
+{
+  const runAt = (seed, sector, seconds) => {
+    const w = createWorld(seed);
+    startRun(w);
+    startSector(w, sector);
+    const input = createSyntheticInput();
+    for (let i = 0; i < seconds * 60; i += 1) {
+      autopilot(w, input);
+      if (w.state !== 'play') break;
+      stepWorld(w, input, 1 / 60);
+    }
+    return w;
+  };
+  const a = runAt(7, 12, 10);
+  const b = runAt(7, 12, 10);
+  check('sector 12 autopilot: same seed => identical snapshot', snapshot(a) === snapshot(b));
+  check('sector 12 run actually fought (coils live, score > 0)', a.coils.length === 2 && a.score > 0, `score=${a.score}`);
+  // Sector 14: spawn the boss by hand (one copy, filtered from the queue)
+  // so the determinism run always covers all three boss phases.
+  const run14 = () => {
+    const w = createWorld(7);
+    startRun(w);
+    startSector(w, 14);
+    w.spawnQueue = w.spawnQueue.filter((t) => t !== 'helios');
+    spawnEnemy(w, 'helios');
+    const input = createSyntheticInput();
+    for (let i = 0; i < 600; i += 1) {
+      autopilot(w, input);
+      if (w.state !== 'play') break;
+      stepWorld(w, input, 1 / 60);
+    }
+    return w;
+  };
+  const c = run14();
+  const d = run14();
+  check('sector 14 autopilot: same seed => identical snapshot', snapshot(c) === snapshot(d));
+  check('sector 14 run met the boss', c.boss !== null && c.boss.type === 'helios', `boss=${c.boss?.type}`);
+}
+
+console.log('v2 fix: saw-drone pair shares one orbit center at single speed');
+{
+  const w = createWorld(111);
+  startRun(w);
+  w.spawnQueue = [];
+  const s1 = spawnEnemy(w, 'sawdrone', { x: 500, y: 300 });
+  const s2 = spawnEnemy(w, 'sawdrone', { x: 560, y: 300 });
+  const linked = s1.pairId === s2.id && s2.pairId === s1.id && s1.center === s2.center;
+  const cx0 = s1.center.x;
+  const cy0 = s1.center.y;
+  const input = createSyntheticInput();
+  for (let i = 0; i < 60; i += 1) stepWorld(w, input, 1 / 60);
+  const moved = Math.hypot(s1.center.x - cx0, s1.center.y - cy0);
+  check('saw-drone pair is linked on one shared center', linked);
+  check('shared center moves at single speed (~150px/s), not double', moved > 140 && moved < 160, `moved=${moved.toFixed(1)}`);
+  check('both drones still orbit the same center after 1s', s1.center === s2.center);
+}
+
+console.log('v2 fix: chain explosions cannot recurse or double-detonate');
+{
+  // A mine detonated twice: the dead flag makes the second call a no-op.
+  const w = createWorld(112);
+  startRun(w);
+  const mine = { x: 500, y: 300, armT: 0, life: 5, dead: false };
+  w.mines.push(mine);
+  const victim = spawnEnemy(w, 'mite', { x: mine.x + 50, y: mine.y });
+  let hits = 0;
+  const hooks = { burst: () => {}, floater: () => {}, damageEnemy: (_w, e, dmg) => { hits += 1; e.hp -= dmg; }, hurtPlayer: () => {}, dropShards: () => {} };
+  detonateMine(w, mine, hooks);
+  detonateMine(w, mine, hooks);
+  check('a dead mine never detonates twice', hits === 1 && mine.dead === true, `hits=${hits}`);
+  check('the chained mite took the mine blast once', victim.hp < victim.maxHp, `miteHp=${victim.hp}`);
+  // Four saw-drones clustered tight: one point-blank shot starts a chain
+  // that kills the cluster and stops (each enemy dies exactly once).
+  const w2 = createWorld(113);
+  startRun(w2);
+  w2.spawnQueue = [];
+  const drones = [
+    spawnEnemy(w2, 'sawdrone', { x: 500, y: 300 }),
+    spawnEnemy(w2, 'sawdrone', { x: 501, y: 300 }),
+    spawnEnemy(w2, 'sawdrone', { x: 502, y: 300 }),
+    spawnEnemy(w2, 'sawdrone', { x: 503, y: 300 }),
+  ];
+  // Stack all four on one orbit point so the chain radius covers them all
+  // (a spawned saw-drone sits 90px from its orbit center, not at its spawn point).
+  for (const dr of drones) { dr.center = drones[0].center; dr.angle = 0; }
+  w2.pbullets.push({ x: drones[0].center.x + 90, y: drones[0].center.y, vx: 0, vy: 0, damage: 9999, radius: 5, pierce: 0, bounces: 0, reflected: false, life: 1.6 });
+  stepWorld(w2, createSyntheticInput(), 1 / 60);
+  const dead = drones.filter((dr) => dr.hp <= 0).length;
+  check('a saw chain kills the clustered drones without hanging', dead === 4, `dead=${dead}`);
+  check('each chained death counts exactly once', w2.kills === 4, `kills=${w2.kills}`);
+}
+
+console.log('v2 fix: zero-distance guards never produce NaN');
+{
+  // Induction coil with a bullet and a shard parked exactly on the arena center.
+  const w = createWorld(114);
+  startRun(w);
+  startSector(w, 12);
+  const coil = w.coils[0];
+  coil.t = 7.5; // active phase
+  w.ebullets.push({ x: 640, y: 356, vx: 100, vy: 0, radius: 6, damage: 1, life: 6, mortar: false });
+  w.drops.push({ kind: 'shard', x: 640, y: 356, vx: 0, vy: 0, value: 1, life: 12 });
+  const hooks = { burst: () => {}, floater: () => {}, damageEnemy: () => {}, hurtPlayer: () => {}, dropShards: () => {} };
+  updateCrucible(w, 1 / 60, hooks);
+  const bullet = w.ebullets[0];
+  check('coil pull at zero distance stays finite', Number.isFinite(bullet.vx) && Number.isFinite(bullet.vy), `vx=${bullet.vx} vy=${bullet.vy}`);
+  check('coil shard pull at zero distance stays finite', Number.isFinite(w.drops[0].x) && Number.isFinite(w.drops[0].y));
+  // Phase-3 gravity pulse with the player exactly on the boss.
+  const w2 = createWorld(115);
+  startRun(w2);
+  startSector(w2, 14);
+  const boss = spawnEnemy(w2, 'helios');
+  boss.phase = 3;
+  boss.pullT = 0;
+  w2.player.x = boss.x;
+  w2.player.y = boss.y;
+  w2.spawnQueue = [];
+  stepWorld(w2, createSyntheticInput(), 1 / 60);
+  check('gravity pulse at zero distance stays finite', Number.isFinite(w2.player.vx) && Number.isFinite(w2.player.vy), `vx=${w2.player.vx} vy=${w2.player.vy}`);
+  // Zero-length tether segment (point on the segment).
+  check('zero-length segment distance is 0, not NaN', distToSegment(10, 10, 10, 10, 10, 10) === 0);
+}
+
+console.log('v2 fix: aegis shield cannot be tunneled and wraps atan2');
+{
+  // A fast lance (1400 px/s) fired point-blank at the frontal shield.
+  const w = createWorld(116);
+  startRun(w);
+  w.spawnQueue = [];
+  const a = spawnEnemy(w, 'aegis', { x: 700, y: 400 });
+  a.angle = Math.PI; // facing the player on the left
+  w.player.x = 640; w.player.y = 400;
+  w.player.invuln = 9999;
+  const hpBefore = a.hp;
+  w.pbullets.push({ x: 660, y: 400, vx: 1400, vy: 0, damage: 150, radius: 5, pierce: 0, bounces: 0, reflected: false, life: 1.6 });
+  stepWorld(w, createSyntheticInput(), 1 / 60);
+  check('a fast lance cannot tunnel through the frontal shield', a.hp === hpBefore && w.pbullets.length === 0, `hp=${a.hp} bullets=${w.pbullets.length}`);
+  // atan2 wrap: the barge faces +PI (left) while the shot comes from -PI.
+  const w2 = createWorld(117);
+  startRun(w2);
+  w2.spawnQueue = [];
+  const a2 = spawnEnemy(w2, 'aegis', { x: 700, y: 400 });
+  a2.angle = Math.PI;
+  w2.player.x = 640; w2.player.y = 400;
+  w2.player.invuln = 9999;
+  const hp2 = a2.hp;
+  w2.pbullets.push({ x: 655, y: 398, vx: 900, vy: 0, damage: 25, radius: 4, pierce: 0, bounces: 0, reflected: false, life: 1.6 });
+  stepWorld(w2, createSyntheticInput(), 1 / 60);
+  check('a shot across the atan2 wrap still counts as frontal', a2.hp === hp2, `hp=${a2.hp} before=${hp2}`);
+}
+
+console.log('v2 fix: boss death shuts down phase hazards');
+{
+  const w = createWorld(118);
+  startRun(w);
+  startSector(w, 14);
+  w.spawnQueue = [];
+  const boss = spawnEnemy(w, 'helios');
+  boss.phase = 2;
+  boss.hp = 4000; // frac 0.77: stays phase 2 on the first tick
+  boss.laserCycle = 1.2; // lasers live
+  const mite = spawnEnemy(w, 'mite', { x: 200, y: 200 });
+  w.player.x = 640; w.player.y = 500;
+  w.player.invuln = 9999;
+  // Shutters slammed in (as the phase-2 transition would set them).
+  w.shutters.target = 80; w.shutters.left = 80; w.shutters.right = 80;
+  stepWorld(w, createSyntheticInput(), 1 / 60);
+  check('phase 2 had live lasers before the kill', w.lasers.length === 2, `lasers=${w.lasers.length}`);
+  // Shoot the boss down (it transitions to phase 3 on the way).
+  boss.hp = 50;
+  const input = createSyntheticInput();
+  input.mouseDown = true;
+  for (let i = 0; i < 300 && boss.hp > 0; i += 1) {
+    input.mouseX = boss.x; input.mouseY = boss.y;
+    stepWorld(w, input, 1 / 60);
+  }
+  check('the boss is dead', boss.hp <= 0 && w.boss === null, `hp=${boss.hp}`);
+  check('killing HELIOS-PRIME clears the lasers', w.lasers.length === 0);
+  check('killing HELIOS-PRIME opens the shutters', w.shutters.target === 0);
+  check('killing HELIOS-PRIME converts live bullets to score', w.ebullets.length === 0);
+  check('the surviving mite was not counted as a kill', w.kills >= 1 && mite.hp > 0, `kills=${w.kills} miteHp=${mite.hp}`);
+  const armorAfterKill = w.armor;
+  for (let i = 0; i < 120; i += 1) stepWorld(w, createSyntheticInput(), 1 / 60);
+  check('no lasers return after the boss dies', w.lasers.length === 0);
+  check('the shutters ease fully open after the boss dies', w.shutters.left === 0 && w.shutters.right === 0);
+  check('the player takes no hazard damage after the boss dies', w.armor === armorAfterKill, `armor=${w.armor} before=${armorAfterKill}`);
+}
+
+console.log('v2 fix: flare vents telegraph a full 1.2s before blasting');
+{
+  const w = createWorld(119);
+  startRun(w);
+  startSector(w, 13);
+  w.time = 0;
+  check('vent pair 0 telegraphs at t=0', ventPhase(w, w.vents[0]) === 'telegraph');
+  w.time = 1.19;
+  check('vent pair 0 still telegraphs at t=1.19', ventPhase(w, w.vents[0]) === 'telegraph');
+  w.time = 1.2;
+  check('vent pair 0 blasts at t=1.2', ventPhase(w, w.vents[0]) === 'blast');
+  check('vent pair 1 is idle while pair 0 blasts', ventPhase(w, w.vents[1]) === 'idle');
+}
+
+console.log('v2 fix: RANK rescale rewards deep runs only');
+{
+  check('S+ needs 750k now', rankFor(750000) === 'S+' && rankFor(749999) === 'S');
+  check('a Sector 7 wipe (~484k) is S, not S+', rankFor(483840) === 'S');
+  check('the old debrief score (148,600) is only B now', rankFor(148600) === 'B');
+  check('the new debrief score (812,400) is S+', rankFor(812400) === 'S+');
+  check('rank boundaries step cleanly', rankFor(0) === 'D' && rankFor(29999) === 'D' && rankFor(30000) === 'C'
+    && rankFor(89999) === 'C' && rankFor(90000) === 'B' && rankFor(179999) === 'B'
+    && rankFor(180000) === 'A' && rankFor(359999) === 'A' && rankFor(360000) === 'S');
+}
+
+console.log('v2 fix: all 15 Forge nodes at once stay finite');
+{
+  const w = createWorld(121);
+  startRun(w);
+  w.upgrades = {};
+  for (const n of FORGE_NODES) w.upgrades[n.id] = n.cost.length;
+  w.stats = derivedStats(w);
+  const st = w.stats;
+  const finiteStats = Object.entries(st).every(([, v]) => typeof v !== 'number' || Number.isFinite(v));
+  check('every derived stat is finite with all 15 nodes maxed', finiteStats, JSON.stringify(st));
+  // Fire, dash, parry, graze, and tick with the full loadout.
+  const p = w.player;
+  const input = createSyntheticInput();
+  input.mouseX = 900; input.mouseY = 400; input.mouseDown = true;
+  input.pressed.add(' ');
+  w.ebullets.push({ x: p.x + 40, y: p.y, vx: -100, vy: 0, radius: 6, damage: 1, life: 6, mortar: false, grazed: false });
+  const m = spawnEnemy(w, 'mite', { x: 800, y: 400 });
+  for (let i = 0; i < 300; i += 1) stepWorld(w, input, 1 / 60);
+  const bulletsFinite = w.pbullets.every((b) => Number.isFinite(b.x) && Number.isFinite(b.y) && Number.isFinite(b.vx) && Number.isFinite(b.vy));
+  check('player position, bullets and score stay finite with all 15 nodes', Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(w.score) && bulletsFinite);
+  check('the full loadout still fires and the mite takes damage', w.shotsFired > 0 && m.hp < m.maxHp, `shots=${w.shotsFired} miteHp=${m.hp}`);
+}
+
+console.log('v2 fix: Forge economy reaches a capstone by Sector 14');
+{
+  // Focused buyer: only the salvage chain, deepest node first, re-rolls
+  // while the next chain node stays affordable afterwards; god-mode armor
+  // refills so the run measures income, not pilot survival.
+  const CHAIN = ['plating', 'magnet', 'refinery', 'siphon'];
+  const world = createWorld(7);
+  startRun(world);
+  const input = createSyntheticInput();
+  let steps = 0;
+  const nextChainCost = () => {
+    for (const id of CHAIN) {
+      const node = FORGE_NODES.find((n) => n.id === id);
+      const rank = world.upgrades[id] || 0;
+      if (rank < node.cost.length) return node.cost[rank];
+    }
+    return Infinity;
+  };
+  while (world.state !== 'over' && steps < 60 * 60 * 30) {
+    if (world.state === 'upgrade') {
+      for (let reroll = 0; reroll < 3; reroll += 1) {
+        let bought = true;
+        while (bought) {
+          bought = false;
+          const offered = world.offer.filter((u) => CHAIN.includes(u.id)
+            && (world.upgrades[u.id] || 0) < u.cost.length
+            && world.shards >= u.cost[world.upgrades[u.id] || 0]);
+          offered.sort((a, b) => CHAIN.indexOf(b.id) - CHAIN.indexOf(a.id));
+          if (offered.length > 0 && buyUpgrade(world, world.offer.indexOf(offered[0]))) bought = true;
+        }
+        if (world.shards - 40 < nextChainCost()) break;
+        const offeredNow = world.offer.some((u) => CHAIN.includes(u.id)
+          && (world.upgrades[u.id] || 0) < u.cost.length
+          && world.shards >= u.cost[world.upgrades[u.id] || 0]);
+        if (offeredNow) break;
+        world.shards -= 40;
+        const available = FORGE_NODES.filter((u) => (world.upgrades[u.id] || 0) < u.cost.length
+          && (!u.parent || (world.upgrades[u.parent] || 0) >= 1));
+        const pool = [...available];
+        const out = [];
+        while (out.length < 3 && pool.length > 0) {
+          const i = Math.floor(world.rng() * pool.length);
+          out.push(pool.splice(i, 1)[0]);
+        }
+        world.offer = out;
+      }
+      world.armor = world.stats.maxArmor;
+      const inp2 = createSyntheticInput();
+      inp2.pressed.add(' ');
+      stepWorld(world, inp2, 1 / 60);
+      steps += 1;
+      continue;
+    }
+    autopilot(world, input);
+    stepWorld(world, input, 1 / 60);
+    steps += 1;
+  }
+  check('a focused run wins Sector 14', world.victory === true, `state=${world.state} sector=${world.sector}`);
+  check('a focused run owns a capstone by Sector 14', (world.upgrades.siphon || 0) >= 1
+    || (world.upgrades.railbarrage || 0) >= 1 || (world.upgrades.coronaring || 0) >= 1,
+    `upgrades=${JSON.stringify(world.upgrades)}`);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

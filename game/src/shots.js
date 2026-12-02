@@ -127,7 +127,7 @@ export function stageDemo(name, world) {
     world.shutters.left = 80;
     world.shutters.right = 80;
     world.shutters.target = 80;
-    world.score = 68450;
+    world.score = 412000;
     world.mult = 6.0;
     world.multTimer = 3.6;
     world.heat = 82;
@@ -196,7 +196,7 @@ export function stageDemo(name, world) {
     }
     world.scorch.push({ x: 560, y: 520, r: 60, life: 7, maxLife: 8 });
     world.scorch.push({ x: 700, y: 300, r: 80, life: 6, maxLife: 8 });
-    return { screen: SCREEN_PLAY, best: 68450 };
+    return { screen: SCREEN_PLAY, best: 412000 };
   }
 
   if (demo === 'chaos') {
@@ -204,7 +204,7 @@ export function stageDemo(name, world) {
     world.sector = 13;
     initCrucible(world, 13);
     world.time = 1.5; // vent pair 0 is mid-blast at this clock
-    world.score = 62300;
+    world.score = 385000;
     world.mult = 8.0;
     world.multTimer = 3.8;
     world.heat = 100;
@@ -236,13 +236,13 @@ export function stageDemo(name, world) {
     addFloater(world, 700, 300, 'MINE CHAIN! +2,400', '#FF9E1B');
     addFloater(world, 640, 240, 'x8.0 OVERDRIVE', '#FFD84D');
     placeShards(world, 700, 480, 12);
-    return { screen: SCREEN_PLAY, best: 62300 };
+    return { screen: SCREEN_PLAY, best: 385000 };
   }
 
   if (demo === 'upgrades') {
     // Forge Matrix tree after Sector 12: 7 nodes lit across 3 branches.
     world.sector = 12;
-    world.score = 41200;
+    world.score = 268000;
     world.mult = 3.5;
     world.shards = 480;
     world.armor = 4;
@@ -253,12 +253,14 @@ export function stageDemo(name, world) {
     const byId = (id) => FORGE_NODES.find((n) => n.id === id);
     world.offer = [byId('heavybore'), byId('dashnova'), byId('refinery')];
     seedEnemies(world, []);
-    return { screen: SCREEN_PLAY, best: 41200 };
+    return { screen: SCREEN_PLAY, best: 268000 };
   }
 
   // debrief: a completed S+ run — HELIOS-PRIME broken in Sector 14.
+  // Score sits above the rescaled S+ cutoff (750k) so the frame still
+  // shows the top rank under the new ladder.
   world.sector = 14;
-  world.score = 148600;
+  world.score = 812400;
   world.mult = 8.0;
   world.shards = 1240;
   world.armor = 3;
@@ -281,5 +283,5 @@ export function stageDemo(name, world) {
   world.victory = true;
   world.grade = 'S+';
   world.state = 'over';
-  return { screen: SCREEN_OVER, best: 148600 };
+  return { screen: SCREEN_OVER, best: 812400 };
 }

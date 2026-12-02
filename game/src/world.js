@@ -23,8 +23,6 @@ export const EVENT = {
   CLICK: 'click', BUY: 'buy',
 };
 
-let nextId = 1;
-
 export function derivedStats(world) {
   const t = (id) => world.upgrades[id] || 0;
   return {
@@ -94,6 +92,9 @@ export function createWorld(seed) {
   const world = {
     seed: seed | 0,
     rng: createRandom(seed),
+    // Entity ids live in world state (not a module global) so two runs
+    // in one process assign identical ids from the same seed.
+    nextId: 1,
     time: 0,
     state: 'title', // title | play | upgrade | over
     victory: false,
@@ -235,7 +236,7 @@ export function spawnEnemy(world, type, at) {
     ? { x: 640, y: DECK.y + 150 }
     : edgeSpawn(world));
   const e = {
-    id: nextId += 1,
+    id: world.nextId += 1,
     type,
     def,
     x: pos.x, y: pos.y,
@@ -811,10 +812,16 @@ function updateEnemy(world, e, dt) {
     case 'saw': {
       if (e.center) {
         const c = e.center;
-        c.x += c.vx * dt;
-        c.y += c.vy * dt;
-        if (c.x < DECK.x + 110 || c.x > DECK.x + DECK.width - 110) c.vx = -c.vx;
-        if (c.y < DECK.y + 110 || c.y > DECK.y + DECK.height - 110) c.vy = -c.vy;
+        // The pair shares one orbit center: only the first living drone
+        // that references it moves it, or the center drifts at double
+        // speed (one update per drone per tick).
+        const first = world.enemies.find((o) => o.center === c && o.hp > 0);
+        if (first === e) {
+          c.x += c.vx * dt;
+          c.y += c.vy * dt;
+          if (c.x < DECK.x + 110 || c.x > DECK.x + DECK.width - 110) c.vx = -c.vx;
+          if (c.y < DECK.y + 110 || c.y > DECK.y + DECK.height - 110) c.vy = -c.vy;
+        }
         e.angle += def.sweepSpeed * dt;
         e.x = c.x + Math.cos(e.angle) * def.orbit;
         e.y = c.y + Math.sin(e.angle) * def.orbit;
@@ -1589,7 +1596,7 @@ export function snapshot(world) {
     heat: round(world.heat),
     px: round(world.player.x),
     py: round(world.player.y),
-    enemies: world.enemies.map((e) => [e.type, round(e.x), round(e.y), Math.round(e.hp * 10) / 10]),
+    enemies: world.enemies.map((e) => [e.id, e.type, round(e.x), round(e.y), Math.round(e.hp * 10) / 10]),
     pbullets: world.pbullets.length,
     ebullets: world.ebullets.length,
     mines: world.mines.length,

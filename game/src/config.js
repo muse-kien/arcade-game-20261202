@@ -178,23 +178,23 @@ export const SECTORS = [
 // (rank >= 1) before the node can be offered.
 export const FORGE_NODES = [
   // Branch 1: KINETIC ORDNANCE (cyan)
-  { id: 'twinbore', branch: 'kinetic', tier: 0, parent: null, name: 'TWIN VULCAN', desc: 'Faster fire rate, +1 parallel rivet stream per rank', cost: [120, 240, 420], icon: 'twin' },
-  { id: 'piercing', branch: 'kinetic', tier: 1, parent: 'twinbore', name: 'PIERCING SLUGS', desc: 'Shots pass through +1 target, bypass Aegis shields', cost: [180, 340], icon: 'pier' },
-  { id: 'ricochet', branch: 'kinetic', tier: 1, parent: 'twinbore', name: 'SPLIT RICOCHET', desc: 'Side bolts bounce once off arena walls', cost: [160, 320], icon: 'rico' },
-  { id: 'heavybore', branch: 'kinetic', tier: 2, parent: 'piercing', name: 'HEAVY BORE', desc: 'Wider projectiles, +25% damage, bigger knockback', cost: [200, 380], icon: 'bore' },
-  { id: 'railbarrage', branch: 'kinetic', tier: 3, parent: 'heavybore', name: 'RAIL-BARRAGE', desc: 'CAPSTONE: every 5th shot fires a plasma lance', cost: [600], icon: 'rail' },
+  { id: 'twinbore', branch: 'kinetic', tier: 0, parent: null, name: 'TWIN VULCAN', desc: 'Faster fire rate, +1 parallel rivet stream per rank', cost: [90, 180, 315], icon: 'twin' },
+  { id: 'piercing', branch: 'kinetic', tier: 1, parent: 'twinbore', name: 'PIERCING SLUGS', desc: 'Shots pass through +1 target, bypass Aegis shields', cost: [135, 255], icon: 'pier' },
+  { id: 'ricochet', branch: 'kinetic', tier: 1, parent: 'twinbore', name: 'SPLIT RICOCHET', desc: 'Side bolts bounce once off arena walls', cost: [120, 240], icon: 'rico' },
+  { id: 'heavybore', branch: 'kinetic', tier: 2, parent: 'piercing', name: 'HEAVY BORE', desc: 'Wider projectiles, +25% damage, bigger knockback', cost: [150, 285], icon: 'bore' },
+  { id: 'railbarrage', branch: 'kinetic', tier: 3, parent: 'heavybore', name: 'RAIL-BARRAGE', desc: 'CAPSTONE: every 5th shot fires a plasma lance', cost: [280], icon: 'rail' },
   // Branch 2: THERMAL REACTOR (gold)
-  { id: 'thrusters', branch: 'thermal', tier: 0, parent: null, name: 'THRUSTER OVERCLOCK', desc: '+12% glide speed, -0.25s dash cooldown', cost: [90, 180, 300], icon: 'vane' },
-  { id: 'phasedash', branch: 'thermal', tier: 1, parent: 'thrusters', name: 'PHASE DASH', desc: 'Shorter dash cooldown, longer invulnerability trail', cost: [150, 300], icon: 'phas' },
-  { id: 'dashnova', branch: 'thermal', tier: 2, parent: 'phasedash', name: 'DASH NOVA', desc: 'Dashing releases a scorching ring that clears bullets', cost: [180, 360], icon: 'nova' },
-  { id: 'overheat', branch: 'thermal', tier: 1, parent: 'thrusters', name: 'OVERHEAT VENT', desc: 'Rapid firing charges a burst shockwave on kill', cost: [170, 340], icon: 'vent' },
-  { id: 'coronaring', branch: 'thermal', tier: 3, parent: 'overheat', name: 'CORONA RING', desc: 'CAPSTONE: orbiting plasma halo, radius grows with combo', cost: [650], icon: 'coro' },
+  { id: 'thrusters', branch: 'thermal', tier: 0, parent: null, name: 'THRUSTER OVERCLOCK', desc: '+12% glide speed, -0.25s dash cooldown', cost: [70, 135, 225], icon: 'vane' },
+  { id: 'phasedash', branch: 'thermal', tier: 1, parent: 'thrusters', name: 'PHASE DASH', desc: 'Shorter dash cooldown, longer invulnerability trail', cost: [115, 225], icon: 'phas' },
+  { id: 'dashnova', branch: 'thermal', tier: 2, parent: 'phasedash', name: 'DASH NOVA', desc: 'Dashing releases a scorching ring that clears bullets', cost: [135, 270], icon: 'nova' },
+  { id: 'overheat', branch: 'thermal', tier: 1, parent: 'thrusters', name: 'OVERHEAT VENT', desc: 'Rapid firing charges a burst shockwave on kill', cost: [130, 255], icon: 'vent' },
+  { id: 'coronaring', branch: 'thermal', tier: 3, parent: 'overheat', name: 'CORONA RING', desc: 'CAPSTONE: orbiting plasma halo, radius grows with combo', cost: [300], icon: 'coro' },
   // Branch 3: SALVAGE HARVEST (emerald)
-  { id: 'plating', branch: 'salvage', tier: 0, parent: null, name: 'REINFORCED PLATING', desc: '+1 max hull integrity, instant +1 repair', cost: [150, 300, 500], icon: 'plate' },
-  { id: 'magnet', branch: 'salvage', tier: 1, parent: 'plating', name: 'MAGNET CORE', desc: '+80px Scrap vacuum radius, +15% Scrap value', cost: [85, 170], icon: 'mag' },
-  { id: 'stabilizer', branch: 'salvage', tier: 2, parent: 'magnet', name: 'COMBO STABILIZER', desc: '+2.0s slower multiplier decay window', cost: [140, 280], icon: 'stab' },
-  { id: 'refinery', branch: 'salvage', tier: 2, parent: 'magnet', name: 'SCRAP REFINERY', desc: '+30% Scrap value from elites and slag ingots', cost: [160, 320], icon: 'refi' },
-  { id: 'siphon', branch: 'salvage', tier: 3, parent: 'refinery', name: 'OVERDRIVE SIPHON', desc: 'CAPSTONE: kills at x6.0+ restore hull, drop double Scrap', cost: [550], icon: 'siph' },
+  { id: 'plating', branch: 'salvage', tier: 0, parent: null, name: 'REINFORCED PLATING', desc: '+1 max hull integrity, instant +1 repair', cost: [115, 225, 375], icon: 'plate' },
+  { id: 'magnet', branch: 'salvage', tier: 1, parent: 'plating', name: 'MAGNET CORE', desc: '+80px Scrap vacuum radius, +15% Scrap value', cost: [65, 130], icon: 'mag' },
+  { id: 'stabilizer', branch: 'salvage', tier: 2, parent: 'magnet', name: 'COMBO STABILIZER', desc: '+2.0s slower multiplier decay window', cost: [105, 210], icon: 'stab' },
+  { id: 'refinery', branch: 'salvage', tier: 2, parent: 'magnet', name: 'SCRAP REFINERY', desc: '+30% Scrap value from elites and slag ingots', cost: [120, 240], icon: 'refi' },
+  { id: 'siphon', branch: 'salvage', tier: 3, parent: 'refinery', name: 'OVERDRIVE SIPHON', desc: 'CAPSTONE: kills at x6.0+ restore hull, drop double Scrap', cost: [250], icon: 'siph' },
 ];
 
 // The loadout dock and offer code read UPGRADES; it is the Forge tree.
@@ -213,9 +213,12 @@ export const PICKUPS = {
   chrono: { name: 'CHRONO-FUSE', color: '#E8FCFF', effect: 'slow' },
 };
 
+// Rank ladder, rescaled ~6-8x in the v2 fix-up: a full victory run lands
+// near 2M and a Sector 7 wipe near 480k, so S+ must need a deep or
+// victorious run (750k), not the old 100k reachable by Sector 2-3.
 export const RANKS = [
-  { grade: 'D', min: 0 }, { grade: 'C', min: 5000 }, { grade: 'B', min: 15000 },
-  { grade: 'A', min: 30000 }, { grade: 'S', min: 60000 }, { grade: 'S+', min: 100000 },
+  { grade: 'D', min: 0 }, { grade: 'C', min: 30000 }, { grade: 'B', min: 90000 },
+  { grade: 'A', min: 180000 }, { grade: 'S', min: 360000 }, { grade: 'S+', min: 750000 },
 ];
 
 export const BEST_KEY = 'kiln9-helios-breaker.best';
